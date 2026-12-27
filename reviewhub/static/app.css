@@ -422,7 +422,7 @@ html[lang=de] #moveTarget{font-size:14px}
 @media(max-width:480px){
   .private.remote{font-size:11px}
   :is(html[lang=de],html[lang=en]) #home svg{display:none}
-  :is(html[lang=de],html[lang=en]) .private.remote{white-space:normal;line-height:1.15;text-align:center}
+  :is(html[lang=de],html[lang=en]) .private.remote{max-width:55px;white-space:normal;line-height:1.15;text-align:center}
   :is(html[lang=de],html[lang=en]) #connectionInfo{color:#187558}
   html[lang=de] #home{font-size:12px}
   :is(html[lang=de],html[lang=en]) #search::placeholder{font-size:12px}
@@ -440,4 +440,8 @@ html[lang=de] #moveTarget{font-size:14px}
   nav button{padding-inline:5px}
   .languagePicker{min-width:28px}
   .private.remote i{display:none}
+}
+@media(max-width:365px){
+  body.reading:has(.private.remote) #home{font-size:0;gap:0}
+  body.reading:has(.private.remote) #home svg{display:block}
 }
