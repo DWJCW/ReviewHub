@@ -12,7 +12,7 @@ import sqlite3
 import threading
 
 from .reader import frame, SCRIPT_HASH, STYLE_HASH
-from .store import PDF_CHUNK, Conflict
+from .store import MAX_CLIPS, PDF_CHUNK, Conflict
 
 ROOT = Path(__file__).parent / "static"
 STATIC = {"/": ("index.html", "text/html; charset=utf-8"),
@@ -34,6 +34,12 @@ def request_limit(path):
 
 LIBRARY = re.compile(r"/(?:\?(?:doc=[A-Za-z0-9_-]{1,80}|workspace=[a-z0-9][a-z0-9_-]{0,47}))?")
 DOC = r"/api/docs/([A-Za-z0-9_-]{1,80})"
+
+
+def _decode_audio(audio):
+    if not isinstance(audio, dict) or not isinstance(audio.get("data"), str):
+        raise ValueError
+    return audio.get("mime"), base64.b64decode(audio["data"], validate=True)
 
 
 class Hub(ThreadingHTTPServer):
@@ -208,7 +214,7 @@ class Handler(BaseHTTPRequestHandler):
                 mime, content = store.audio(m[1])
                 return self._send(200, content, mime)
             return self._error(404, "未找到")
-        m = re.fullmatch(DOC + r"/(comments|replies|tag|status|move|answer|delete)", self.path)
+        m = re.fullmatch(DOC + r"/(comments|edit|replies|tag|status|move|answer|delete)", self.path)
         if upload := re.fullmatch(r"/api/pdf/([a-f0-9]{32})/([0-9]{1,3})", self.path):
             if (h.get_content_type() != "application/octet-stream" or "Transfer-Encoding" in h
                     or len(h.get_all("Content-Length", [])) != 1):
@@ -266,7 +272,7 @@ class Handler(BaseHTTPRequestHandler):
             raise ValueError
         doc, version = m[1], data["version"]
         if m[2] == "delete":
-            if set(data) != {"version", "comment_id", "expected_last_reply"}:
+            if set(data) - {"expected_edit"} != {"version", "comment_id", "expected_last_reply"}:
                 raise ValueError
             result = store.delete_comment(doc, **data)
         elif m[2] == "tag":
@@ -277,14 +283,23 @@ class Handler(BaseHTTPRequestHandler):
             rid = data.get("request_id")
             if not isinstance(rid, str) or not rid:
                 raise ValueError
-            if m[2] == "comments":
-                audio = data.get("audio")
-                if audio is not None:
-                    if not isinstance(audio, dict) or not isinstance(audio.get("data"), str):
+            if m[2] in ("comments", "edit"):
+                recordings = data.get("recordings", [])
+                if not isinstance(recordings, list) or len(recordings) > MAX_CLIPS:
+                    raise ValueError
+                clips = [_decode_audio(a) for a in recordings]
+                if m[2] == "edit":
+                    if set(data) != {"version", "comment_id", "request_id", "body",
+                                     "expected_edit", "remove", "recordings"}:
                         raise ValueError
-                    audio = (audio.get("mime"), base64.b64decode(audio["data"], validate=True))
-                result = store.comment(doc, version, data.get("anchor", {}), data.get("body", ""),
-                                       data.get("tag"), audio=audio, request_id=rid)
+                    result = store.edit_comment(doc, **{**data, "recordings": clips})
+                else:
+                    if data.get("audio") is not None:
+                        if "recordings" in data:
+                            raise ValueError
+                        clips = [_decode_audio(data["audio"])]
+                    result = store.comment(doc, version, data.get("anchor", {}), data.get("body", ""),
+                                           data.get("tag"), recordings=clips, request_id=rid)
             else:
                 result = store.reply(doc, version, data.get("comment_id"), data.get("body"),
                                      author="user", request_id=rid)

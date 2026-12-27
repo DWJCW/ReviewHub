@@ -86,6 +86,26 @@ class ClientTests(unittest.TestCase):
         self.assertNotEqual(latest["source"], report["source"])
         self.assertEqual(Path(report["source"]).read_text(), HTML)
 
+    def test_multiple_recordings_and_scoped_fetch(self):
+        extra = wav_fixture(77)
+        saved = self.store.edit_comment("Paper", 1, self.open["id"], "new", 0, [],
+                                        [("audio/wav", extra)], "edit")
+        second = saved["recordings"][1]["id"]
+        result = self.client.call("pull_review", **TARGET)
+        self.assertEqual(self.downloads, [self.audio_id, second])
+        self.assertEqual(result["recordings"], 2)
+        md = Path(result["comments_md"]).read_text()
+        for clip in result["audio"]:
+            self.assertIn(clip["path"], md)
+        meta = self.client.call("list_comments", **self.thread)["comments"][0]
+        self.assertEqual([a["id"] for a in meta["recordings"]], self.downloads)
+        native = self.client.call("fetch_audio", **self.thread, audio_id=second, native=True)
+        self.assertEqual(base64.b64decode(native["_audio"]["data"]), extra)
+        with self.assertRaises(KeyError):
+            self.client.call("fetch_audio", **self.thread, audio_id=self.closed["audio"]["id"])
+        adapter = OneThread(self.client, "lab", "Paper", 1, self.open["id"])
+        self.assertEqual(adapter.audio(second), ("audio/wav", extra))
+
     def test_audio_modes_and_distinct_review_snapshots(self):
         none = self.client.call("pull_review", **TARGET, audio="none")
         self.assertEqual(none["recordings"], 0)

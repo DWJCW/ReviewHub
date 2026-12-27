@@ -54,9 +54,11 @@ class BridgeTests(unittest.TestCase):
             self.bridge.reply("demo", 1, self.cid, "text", author="user", request_id="id")
 
     def test_end_to_end_and_conflict(self):
+        self.source.edit_comment("demo", 1, self.cid, "new", 0, [], [("audio/mpeg", b"ID3second")], "edit")
         async def mock_model(provider, cwd, blocks, timeout):
             self.assertNotIn("secret", blocks[0]["text"])
             self.assertEqual(Path(blocks[1]["path"]).read_bytes(), b"ID3test")
+            self.assertEqual(Path(blocks[2]["path"]).read_bytes(), b"ID3second")
             return "材料已收到"
         with patch("reviewhub.dispatch._invoke", mock_model):
             first = dispatch(self.bridge, "demo", 1, self.cid, "codex", post=True)

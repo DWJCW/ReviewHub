@@ -86,6 +86,10 @@
 </div>
 <button id="closeConnection" class="primary" autofocus>关闭</button>
 </dialog>
+<dialog id="editDialog" aria-labelledby="editTitle">
+<h2 id="editTitle">编辑批注</h2>
+<div id="editQuote" class="quote" hidden></div>
+</dialog>
 <dialog id="answerDialog" aria-labelledby="answerTitle" aria-describedby="answerDetails">
   <h2 id="answerTitle"><svg><use href="#spark"/></svg>请 AI 回答这条问题？</h2>
   <p id="answerPreview"></p>
@@ -186,12 +190,14 @@
 <div class="tags"><button type="button" data-tag="question" aria-pressed="true"><svg><use href="#question"/></svg>提问</button><button type="button" data-tag="discuss" aria-pressed="false"><svg><use href="#note"/></svg>讨论</button><button type="button" data-tag="edit" aria-pressed="false"><svg><use href="#pen"/></svg>修改建议</button></div>
 <textarea maxlength="16000" rows="3" id="body" aria-label="批注内容" placeholder="写下想法，或录一段语音…"></textarea>
 <canvas id="meter" aria-label="实时麦克风音量" width="650" height="48" hidden></canvas>
-<div id="sound" hidden><audio controls preload="metadata" aria-label="试听录音"></audio><button id="discard" type="button" aria-label="删除语音" title="删除语音"><svg><use href="#x"/></svg></button></div>
+<div id="sound" hidden></div>
+<small id="clipInfo" hidden></small>
 <div class="row">
 <button id="record" type="button"><svg><use href="#voice"/></svg><span>录音</span></button>
-<input type="file" accept=".wav,.mp3,.m4a,.webm,.ogg,.mp4,audio/*" id="file" hidden>
+<input type="file" multiple accept=".wav,.mp3,.m4a,.webm,.ogg,.mp4,audio/*" id="file" hidden>
 <button type="button" id="attach" title="上传音频（最大 8 MiB）" aria-label="上传音频"><svg><use href="#clip"/></svg><span>音频</span></button>
-<button id="submit" class="primary" title="⌘ / Ctrl + Enter">提交<svg><use href="#send"/></svg></button>
+<button type="button" id="cancelEdit">取消</button>
+<button id="submit" class="primary" title="⌘ / Ctrl + Enter"><span>提交</span><svg><use href="#send"/></svg></button>
 </div></div><div role="alert" class="error" id="composerError"></div>
 </form>
 </aside>

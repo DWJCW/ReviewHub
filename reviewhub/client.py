@@ -85,6 +85,10 @@ def _request(path, payload=None):
     return result
 
 
+def _clips(item):
+    return item.get('recordings', [item['audio']] if item['audio'] else [])
+
+
 def _digest(doc, paths):
     def literal(s):
         return '\n'.join('    '+line for line in str(s).splitlines())
@@ -95,8 +99,9 @@ def _digest(doc, paths):
         for name,text in [('选文',c['anchor']['exact']),('批注',c['body'])]:
             if text:
                 lines += [name,'',literal(text),'']
-        if c['audio']:
-            lines += ['录音','',literal(paths.get(c['id'],'未下载，按批注 ID 调用 fetch_audio')),'']
+        for i, info in enumerate(_clips(c), 1):
+            path = paths.get(info['id'], '未下载，调用 fetch_audio 时指定 audio_id='+info['id'])
+            lines += ['录音 '+str(i),'',literal(path),'']
         for reply in c['replies']:
             lines += [reply['author']+' · '+reply['created_at'],'',literal(reply['body']),'']
     return '\n'.join(lines)+'\n'
@@ -237,14 +242,19 @@ class Client:
         elif not _valid_cached(source,len(html),doc['sha256']):
             write(source,html)
         clips, paths, errors = [], {}, []
+        doc['local_recordings'] = {}
         for c in doc['comments']:
-            if c['audio'] and (audio == 'all' or audio == 'open' and c['status']=='open'):
+            if not (audio == 'all' or audio == 'open' and c['status']=='open'):
+                continue
+            for i, info in enumerate(_clips(c)):
                 try:
-                    clip = self._recording(parent,c['audio'])
-                    clips.append(dict(clip, comment_id=c['id']))
-                    paths[c['id']] = clip['path']
+                    clip = self._recording(parent,info)
+                    clips.append(dict(clip, comment_id=c['id'], audio_id=info['id']))
+                    doc['local_recordings'][info['id']] = clip['path']
+                    if i == 0:
+                        paths[c['id']] = clip['path']
                 except (OSError,KeyError,ValueError) as exc:
-                    errors.append({'comment_id':c['id'],'error':str(exc)[:180]})
+                    errors.append({'comment_id':c['id'],'audio_id':info.get('id'),'error':str(exc)[:180]})
         file_errors = []
         if include_files and doc.get('files'):
             doc['local_files'] = {}
@@ -258,7 +268,7 @@ class Client:
         metadata = json.dumps(doc,ensure_ascii=False,indent=2)
         snapshot = folder(parent/('review-'+sha256(metadata.encode()).hexdigest()[:20]))
         write(snapshot/'comments.json',metadata+'\n')
-        write(snapshot/'comments.md',_digest(doc,paths))
+        write(snapshot/'comments.md',_digest(doc,doc['local_recordings']))
         return dict(workspace=workspace,doc_id=doc_id,version=doc['version'],title=doc['title'],
                     latest_version=doc['versions'][-1],source=str(source),
                     comments_json=str(snapshot/'comments.json'),comments_md=str(snapshot/'comments.md'),
@@ -280,6 +290,8 @@ class Client:
         if any(response.get(k)!=v for k,v in kwargs.items()):
             raise ValueError("录音与所选批注不匹配")
         parent=self._dir(kwargs['workspace'],kwargs['doc_id'],kwargs['version'])
+        if 'audio_id' in kwargs and kwargs['audio_id'] != response['audio']['id']:
+            raise ValueError("录音 ID 不匹配")
         result=dict(kwargs, **self._recording(parent,response['audio']))
         if native:
             mime,raw=_read_recording(result['path'],result)
@@ -309,16 +321,17 @@ class OneThread:
         return {**self.doc, 'comments':[self.item]}
 
     def audio(self, aid):
-        info=self.item['audio']
-        if not info or info['id']!=aid:
+        info=next((a for a in _clips(self.item) if a['id']==aid),None)
+        if not info:
             raise KeyError('Wrong audio')
         parent=self.client._dir(self.ws,self.doc['id'],self.doc['version'])
         path=Path(self.client._recording(parent,info)['path'])
         return _read_recording(path,info)
 
-    def reply(self, doc_id, version, comment_id, body, author, request_id, *, require_open):
+    def reply(self, doc_id, version, comment_id, body, author, request_id, *, require_open, expected_edit=None):
         self.get(doc_id,version)
         if comment_id!=self.cid or author!='agent' or not require_open:
             raise ValueError('Invalid thread')
         return self.client.call('reply_comment', workspace=self.ws,doc_id=doc_id,version=version,
-                                comment_id=comment_id,body=body,request_id=request_id)
+                                comment_id=comment_id,body=body,request_id=request_id,
+                                **({'expected_edit':expected_edit} if expected_edit is not None else {}))

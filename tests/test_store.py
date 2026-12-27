@@ -104,6 +104,59 @@ class StoreTests(unittest.TestCase):
             for table in ("attachments", "attachment_digests", "replies", "deletion_marks"):
                 self.assertEqual(db.execute(f"SELECT count(*) FROM {table}").fetchone()[0], 0)
 
+    def test_edit_validates_final_content_and_keeps_thread(self):
+        s = self.store
+        clip = ("audio/ogg", b"OggSone")
+        original = s.comment("doc", 1, {"exact":"版"}, "", "discuss", clip)
+        aid = original["audio"]["id"]
+        cid = original["id"]
+        other = s.comment("doc", 1, {}, "other", "edit", clip)
+        reply = s.reply("doc", 1, cid, "answered")
+        s.status("doc", 1, cid, "resolved")
+        for body, remove, additions, error in [
+            (" ", [aid], [], ValueError), ("x", [other["audio"]["id"]], [], Conflict),
+            ("x", [aid, aid], [], ValueError), ("x", [aid], [("audio/wav", b"bad")], ValueError),
+            ("x", [], [clip]*8, ValueError), ("x", [], [("audio/ogg", b"OggS"+bytes(8*1024**2-4))], ValueError)
+        ]:
+            with self.assertRaises(error):
+                s.edit_comment("doc", 1, cid, body, 0, remove, additions, "edit1")
+        self.assertEqual(s.audio(aid), clip)
+        before = s.get("doc")["comments"][0]
+        saved = s.edit_comment("doc", 1, cid, "text", 0, [], [], "edit1")
+        self.assertEqual(saved, dict(before, body="text", edit_id=saved["edit_id"], edited_at=saved["edited_at"]))
+        self.assertTrue(saved["edited_at"])
+        self.assertEqual(saved["replies"], [reply])
+        self.assertEqual(saved["status"], "resolved")
+        new = s.edit_comment("doc", 1, cid, "text", saved["edit_id"], [aid], [], "edit2")
+        self.assertEqual(new["recordings"], [])
+        self.assertIsNone(new["audio"])
+        with self.assertRaises(KeyError):
+            s.audio(aid)
+        self.assertEqual(s.get("doc")["comments"], [new, other])
+
+    def test_concurrent_edit_and_rollback(self):
+        s = self.store
+        item = s.comment("doc", 1, {}, "original", "question", ("audio/mpeg", b"ID3old"))
+        aid = item["audio"]["id"]
+        def change(key):
+            try:
+                return s.edit_comment("doc", 1, item["id"], key, 0, [aid], [("audio/mpeg", b"ID3new")], key)
+            except Conflict:
+                return None
+        with s._db(write=True) as db:
+            db.execute("""CREATE TRIGGER reject_edit BEFORE INSERT ON events WHEN new.action='edit'
+                          BEGIN SELECT RAISE(ABORT,'failed'); END""")
+        with self.assertRaises(sqlite3.IntegrityError):
+            change("first")
+        self.assertEqual(s.get("doc")["comments"], [item])
+        self.assertEqual(s.audio(aid)[1], b"ID3old")
+        with s._db(write=True) as db:
+            db.execute("DROP TRIGGER reject_edit")
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            winners = list(filter(None, pool.map(change, ["first","second"])))
+        self.assertEqual(len(winners), 1)
+        self.assertEqual(s.get("doc")["comments"], winners)
+
     def test_cross_scope_and_missing_ids(self):
         s = self.store
         cid = s.comment("doc", 1, {}, "test", "discuss")["id"]

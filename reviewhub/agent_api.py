@@ -69,8 +69,12 @@ def run(store, tool, args, origin):
         item = next((c for c in doc["comments"] if c["id"] == args["comment_id"]), None)
         if not item or not item["audio"]:
             raise KeyError("Recording unavailable")
+        aid = args.get("audio_id", item["audio"]["id"])
+        clip = next((a for a in item["recordings"] if a["id"] == aid), None)
+        if not clip:
+            raise KeyError("Recording unavailable")
         return {"workspace": ws, "doc_id": doc_id, "version": doc["version"],
-                "comment_id": item["id"], "audio": item["audio"]}
+                "comment_id": item["id"], "audio_id": aid, "audio": clip}
     if tool not in ("get_document", "list_comments"):
         raise KeyError("Unknown operation")
     if args.get("open_only"):
@@ -87,5 +91,5 @@ def run(store, tool, args, origin):
         if "pdf" in doc:
             result["pdf"] = doc["pdf"]
         result["versions"] = doc["versions"]
-        result["audio_count"] = sum(c["audio"] is not None for c in doc["comments"])
+        result["audio_count"] = sum(len(c["recordings"]) for c in doc["comments"])
     return result

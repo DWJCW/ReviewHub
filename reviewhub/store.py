@@ -20,6 +20,22 @@ class Conflict(Exception):
 PDF_CHUNK = 1024**2
 PDF_LIMIT = 200 * PDF_CHUNK
 
+MAX_CLIPS = 8
+MAX_AUDIO = 8 * 1024**2
+
+
+def _single_attachment(db):
+    return any(row["origin"] == "u" for row in db.execute("PRAGMA index_list(attachments)"))
+
+
+_ATTACHMENTS = """CREATE TABLE IF NOT EXISTS {table} (
+    id TEXT PRIMARY KEY NOT NULL,
+    comment_id TEXT NOT NULL REFERENCES comments(id),
+    mime TEXT NOT NULL,
+    data BLOB NOT NULL
+);"""
+
+
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS pdf_files (
     token TEXT PRIMARY KEY, size INTEGER NOT NULL, started INTEGER NOT NULL,
@@ -65,11 +81,10 @@ CREATE INDEX IF NOT EXISTS comments_revision ON comments(doc_id, version);
 CREATE TABLE IF NOT EXISTS deletion_marks (
     comment_id TEXT PRIMARY KEY NOT NULL REFERENCES comments(id) ON DELETE CASCADE
 );
-CREATE TABLE IF NOT EXISTS attachments (
-    id TEXT PRIMARY KEY NOT NULL,
-    comment_id TEXT UNIQUE NOT NULL REFERENCES comments(id),
-    mime TEXT NOT NULL,
-    data BLOB NOT NULL
+""" + _ATTACHMENTS.format(table="attachments") + """
+CREATE TABLE IF NOT EXISTS attachment_digests (
+    audio_id TEXT PRIMARY KEY NOT NULL REFERENCES attachments(id),
+    sha256 TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS replies (
     id TEXT PRIMARY KEY NOT NULL,
@@ -93,6 +108,7 @@ CREATE TABLE IF NOT EXISTS events (
 );
 CREATE INDEX IF NOT EXISTS events_revision ON events(doc_id, version, created_at);
 CREATE INDEX IF NOT EXISTS events_reopened ON events(result_id, created_at) WHERE action='open';
+CREATE INDEX IF NOT EXISTS events_edited ON events(result_id, seq) WHERE action='edit';
 CREATE TABLE IF NOT EXISTS workspaces (
     id TEXT PRIMARY KEY NOT NULL,
     name TEXT NOT NULL
@@ -104,10 +120,6 @@ CREATE TABLE IF NOT EXISTS document_workspaces (
     workspace TEXT NOT NULL REFERENCES workspaces(id)
 );
 CREATE INDEX IF NOT EXISTS documents_by_workspace ON document_workspaces(workspace,doc_id);
-CREATE TABLE IF NOT EXISTS attachment_digests (
-    audio_id TEXT PRIMARY KEY NOT NULL REFERENCES attachments(id),
-    sha256 TEXT NOT NULL
-);
 CREATE VIEW IF NOT EXISTS latest_documents AS
     SELECT d.workspace,d.doc_id,
         (SELECT max(version) FROM revisions WHERE doc_id=d.doc_id) AS version
@@ -179,7 +191,7 @@ def _audio(audio):
         raise ValueError("expected (MIME type, audio bytes)")
     mime, data = audio
     mime = _text(mime, "MIME type", 255).partition(";")[0].strip().lower()
-    if not isinstance(data, bytes) or not 0 < len(data) <= 8 * 1024**2:
+    if not isinstance(data, bytes) or not 0 < len(data) <= MAX_AUDIO:
         raise ValueError("audio must be nonempty and at most 8 MiB")
     signatures = {
         "audio/webm": data.startswith(b"\x1aE\xdf\xa3"),
@@ -194,6 +206,19 @@ def _audio(audio):
     if not signatures.get(mime):
         raise ValueError("unsupported audio type or file signature mismatch")
     return mime, data
+
+
+def _recordings(audio, recordings):
+    if recordings is None:
+        recordings = [] if audio is None else [audio]
+    elif audio is not None:
+        raise ValueError("ambiguous audio")
+    if not isinstance(recordings, list) or len(recordings) > MAX_CLIPS:
+        raise ValueError("invalid recordings")
+    clips = [_audio(a) for a in recordings]
+    if sum(len(data) for _, data in clips) > MAX_AUDIO:
+        raise ValueError("too much audio")
+    return [(mime, data, sha256(data).hexdigest()) for mime, data in clips]
 
 
 def _receipt(request_id, *payload):
@@ -231,8 +256,29 @@ def _require_comment(db, doc_id, version, comment_id):
     return row["status"]
 
 
+def _check_edit(db, comment_id, expected_edit):
+    if type(expected_edit) is not int or expected_edit < 0:
+        raise ValueError("invalid edit number")
+    current = db.execute("SELECT max(seq) FROM events WHERE action='edit' AND result_id=?",
+                         (comment_id,)).fetchone()[0] or 0
+    if current != expected_edit:
+        raise Conflict("comment changed")
+
+
+def _remove_audio(db, aid):
+    db.execute("DELETE FROM attachment_digests WHERE audio_id=?", (aid,))
+    db.execute("DELETE FROM attachments WHERE id=?", (aid,))
+
+
+def _add_audio(db, cid, mime, data, digest):
+    aid = uuid4().hex
+    db.execute("INSERT INTO attachments (id,comment_id,mime,data) VALUES (?,?,?,?)",
+               (aid, cid, mime, data))
+    db.execute("INSERT INTO attachment_digests(audio_id,sha256) VALUES (?,?)", (aid, digest))
+
+
 def _comments(db, doc_id, version, comment_id=None):
-    # Fetch metadata and replies in two queries regardless of thread count.
+    # Fetch each body and anchor only once, even with multiple recordings.
     where = " WHERE c.doc_id=? AND c.version=?"
     params = (doc_id, version)
     if comment_id is not None:
@@ -240,21 +286,27 @@ def _comments(db, doc_id, version, comment_id=None):
         params += (comment_id,)
     rows = db.execute("""SELECT c.id,c.anchor,c.body,
                          CASE WHEN m.comment_id IS NULL THEN c.tag ELSE 'delete' END AS tag,
-                         c.status,c.created_at,
-                         a.id AS audio_id,a.mime,length(a.data) AS size,h.sha256
+                         c.status,c.created_at,coalesce(e.seq,0) AS edit_id,e.created_at AS edited_at
                          FROM comments c LEFT JOIN deletion_marks m ON m.comment_id=c.id
-                         LEFT JOIN attachments a ON a.comment_id=c.id
-                         LEFT JOIN attachment_digests h ON h.audio_id=a.id"""
+                         LEFT JOIN events e ON e.seq=(SELECT max(seq) FROM events
+                             WHERE action='edit' AND result_id=c.id)"""
                       + where + " ORDER BY c.rowid", params)
     comments = {}
     for row in rows:
-        audio = None
-        if row["audio_id"]:
-            audio = {"id": row["audio_id"], "mime": row["mime"], "size": row["size"],
-                     "sha256": row["sha256"]}
         comments[row["id"]] = dict(id=row["id"], anchor=json.loads(row["anchor"]),
                                    body=row["body"], tag=row["tag"], status=row["status"],
-                                   created_at=row["created_at"], audio=audio, replies=[])
+                                   created_at=row["created_at"], edit_id=row["edit_id"],
+                                   edited_at=row["edited_at"], audio=None, recordings=[], replies=[])
+    clips = db.execute("""SELECT a.comment_id,a.id,a.mime,length(a.data) AS size,h.sha256
+                          FROM comments c JOIN attachments a ON a.comment_id=c.id
+                          LEFT JOIN attachment_digests h ON h.audio_id=a.id"""
+                       + where + " ORDER BY a.rowid", params)
+    for row in clips:
+        clip = dict(row)
+        item = comments[clip.pop("comment_id")]
+        item["recordings"].append(clip)
+        if not item["audio"]:  # First clip for clients predating multi-recording support.
+            item["audio"] = clip
     replies = db.execute("""SELECT r.id,r.author,r.body,r.created_at,r.comment_id
                             FROM comments c JOIN replies r ON r.comment_id=c.id"""
                          + where + " ORDER BY r.rowid", params)
@@ -285,13 +337,25 @@ class Store:
                     time.sleep(0.02)
             # executescript starts with an implicit commit in legacy transaction
             # mode. Begin inside the script so schema and backfill commit together.
+            # Dropping the old parent with FK enforcement would cascade into
+            # voice_previews. Only this short-lived migration connection may
+            # suspend enforcement. Recheck under the lock for concurrent starts.
+            if _single_attachment(db):
+                db.execute("PRAGMA foreign_keys=OFF")
             db.executescript("BEGIN IMMEDIATE;\n" + _SCHEMA)
+            if _single_attachment(db):
+                db.execute(_ATTACHMENTS.format(table="new_attachments"))
+                db.execute("INSERT INTO new_attachments SELECT * FROM attachments ORDER BY rowid")
+                db.execute("DROP TABLE attachments")
+                db.execute("ALTER TABLE new_attachments RENAME TO attachments")
+                if db.execute("PRAGMA foreign_key_check").fetchone():
+                    raise ValueError("attachment migration failed")
+            db.execute("CREATE INDEX IF NOT EXISTS attachments_comment ON attachments(comment_id)")
             db.execute("""INSERT INTO document_workspaces(doc_id,workspace)
                           SELECT doc_id,'default' FROM revisions WHERE version=1
                           AND NOT EXISTS (SELECT 1 FROM document_workspaces d
                                           WHERE d.doc_id=revisions.doc_id)""")
-            # Retain the original attachment table, including for pre-upgrade
-            # clients. Hash only new/missing attachments, never on metadata reads.
+            # Hash only missing digests, never on metadata reads.
             db.create_function("audio_digest", 1, lambda data: sha256(data).hexdigest())
             db.execute("""INSERT INTO attachment_digests(audio_id,sha256)
                           SELECT id,audio_digest(data) FROM attachments a
@@ -543,10 +607,12 @@ class Store:
                 WITH page AS (
                     SELECT c.rowid AS cid, r.rowid AS rid, d.workspace,
                         coalesce(r.author,'user') AS last_author,
-                        max(coalesce(r.created_at,c.created_at),
+                        max(coalesce(r.created_at,c.created_at),coalesce(edit.created_at,c.created_at),
                             coalesce((SELECT max(e.created_at) FROM events e
                                       WHERE e.action='open' AND e.result_id=c.id),c.created_at)) AS updated_at
                     FROM comments c JOIN document_workspaces d USING(doc_id)
+                    LEFT JOIN events edit ON edit.seq=(SELECT max(seq) FROM events
+                        WHERE action='edit' AND result_id=c.id)
                     LEFT JOIN replies r ON r.rowid=(
                         SELECT max(rowid) FROM replies WHERE comment_id=c.id)
                     WHERE c.status='open' AND (? IS NULL OR d.workspace=?)
@@ -575,18 +641,20 @@ class Store:
             end = offset + len(items)
             return {"items": items, "total": total, "next_offset": end if end < total else None}
 
-    def comment(self, doc_id, version, anchor, body, tag, audio=None, request_id=None):
+    def comment(self, doc_id, version, anchor, body, tag, audio=None, request_id=None, *, recordings=None):
         _doc(doc_id)
         _version(version)
         anchor = _anchor(anchor)
         deletion = tag == "delete"
         if deletion and not json.loads(anchor)["exact"].strip():
             raise ValueError("deletion requires selected text")
-        body = _text(body, "body", 16000, empty=audio is not None or deletion).strip()
+        clips = _recordings(audio, recordings)
+        body = _text(body, "body", 16000, empty=bool(clips) or deletion).strip()
         if tag not in ("question", "edit", "discuss", "delete"):
             raise ValueError("invalid tag")
-        attachment = _audio(audio) if audio is not None else None
-        fingerprint = (attachment[0], sha256(attachment[1]).hexdigest()) if attachment else None
+        # Match the original receipt for retries of pre-upgrade submissions.
+        hashes = [(mime, digest) for mime, _, digest in clips]
+        fingerprint = hashes if len(hashes) > 1 else hashes[0] if hashes else None
         receipt = _receipt(request_id, "comment", doc_id, version, anchor, body, tag, fingerprint)
         with self._db(write=True) as db:
             if not db.execute("SELECT 1 FROM revisions WHERE doc_id=? AND version=?",
@@ -599,17 +667,48 @@ class Store:
                               VALUES (?,?,?,?,?,?,?)""", (cid, doc_id, version, anchor, body, "edit" if deletion else tag, now))
                 if deletion:
                     db.execute("INSERT INTO deletion_marks VALUES (?)", (cid,))
-                if attachment:
-                    aid = uuid4().hex
-                    db.execute("INSERT INTO attachments (id,comment_id,mime,data) VALUES (?,?,?,?)",
-                               (aid, cid, *attachment))
-                    db.execute("INSERT INTO attachment_digests(audio_id,sha256) VALUES (?,?)",
-                               (aid, fingerprint[1]))
+                for clip in clips:
+                    _add_audio(db, cid, *clip)
                 _event(db, doc_id, version, "comment", cid, now, receipt)
             saved = _comments(db, doc_id, version, cid)
             if not saved:
                 raise Conflict("comment already deleted")
             return saved[0]
+
+    def edit_comment(self, doc_id, version, comment_id, body, expected_edit, remove, recordings, request_id):
+        _doc(doc_id)
+        _version(version)
+        _text(comment_id, "comment ID", 128)
+        body = _text(body, "body", 16000, empty=True).strip()
+        if (not isinstance(remove, list) or len(remove) > MAX_CLIPS or
+                not all(isinstance(a, str) for a in remove) or len(set(remove)) != len(remove)):
+            raise ValueError("invalid removals")
+        clips = _recordings(None, recordings)
+        receipt = _receipt(request_id, "edit", doc_id, version, comment_id, expected_edit, body,
+                           remove, [(mime, digest) for mime, _, digest in clips])
+        with self._db(write=True) as db:
+            _require_comment(db, doc_id, version, comment_id)
+            current = _comments(db, doc_id, version, comment_id)[0]
+            if _replay(db, receipt):
+                return current
+            _check_edit(db, comment_id, expected_edit)
+            kept = [a for a in current["recordings"] if a["id"] not in remove]
+            if len(kept) + len(remove) != len(current["recordings"]):
+                raise Conflict("recording is not part of this comment")
+            if len(kept) + len(clips) > MAX_CLIPS or (
+                    sum(a["size"] for a in kept) + sum(len(data) for _, data, _ in clips) > MAX_AUDIO):
+                raise ValueError("too much audio")
+            if not (body or kept or clips or current["tag"] == "delete"):
+                raise ValueError("a comment requires text or audio")
+            if body == current["body"] and not remove and not clips:
+                return current
+            for aid in remove:
+                _remove_audio(db, aid)
+            for clip in clips:
+                _add_audio(db, comment_id, *clip)
+            db.execute("UPDATE comments SET body=? WHERE id=?", (body, comment_id))
+            _event(db, doc_id, version, "edit", comment_id, _now(), receipt)
+            return _comments(db, doc_id, version, comment_id)[0]
 
     def audio(self, audio_id):
         _text(audio_id, "audio ID", 128)
@@ -624,7 +723,7 @@ class Store:
             return row["mime"], row["data"]
 
     def reply(self, doc_id, version, comment_id, body, author="agent", request_id=None, *,
-              require_open=False, workspace=None, expected_last_reply=...):
+              require_open=False, workspace=None, expected_last_reply=..., expected_edit=None):
         _doc(doc_id)
         _version(version)
         body = _text(body, "body", 16000).strip()
@@ -641,6 +740,8 @@ class Store:
             if rid is not None:
                 return dict(db.execute("SELECT id,author,body,created_at FROM replies WHERE id=?",
                                        (rid,)).fetchone())
+            if expected_edit is not None:
+                _check_edit(db, comment_id, expected_edit)
             if expected_last_reply is not ...:
                 # Omitted means unconditional. Explicit None means no replies yet.
                 last = db.execute("SELECT id FROM replies WHERE comment_id=? ORDER BY rowid DESC LIMIT 1",
@@ -653,18 +754,18 @@ class Store:
             _event(db, doc_id, version, "reply", rid, now, receipt)
             return dict(id=rid, author=author, body=body, created_at=now)
 
-    def delete_comment(self, doc_id, version, comment_id, expected_last_reply):
+    def delete_comment(self, doc_id, version, comment_id, expected_last_reply, expected_edit=0):
         _doc(doc_id)
         _version(version)
         with self._db(write=True) as db:
             _require_comment(db, doc_id, version, comment_id)
+            _check_edit(db, comment_id, expected_edit)
             latest = db.execute("SELECT id FROM replies WHERE comment_id=? ORDER BY rowid DESC LIMIT 1",
                                 (comment_id,)).fetchone()
             if (latest["id"] if latest else None) != expected_last_reply:
                 raise Conflict("discussion changed")
-            db.execute("""DELETE FROM attachment_digests WHERE audio_id IN
-                          (SELECT id FROM attachments WHERE comment_id=?)""", (comment_id,))
-            db.execute("DELETE FROM attachments WHERE comment_id=?", (comment_id,))
+            for row in db.execute("SELECT id FROM attachments WHERE comment_id=?", (comment_id,)).fetchall():
+                _remove_audio(db, row["id"])
             db.execute("DELETE FROM replies WHERE comment_id=?", (comment_id,))
             db.execute("DELETE FROM comments WHERE id=?", (comment_id,))
             # Retain the retry ledger so a delayed submission cannot recreate the thread.

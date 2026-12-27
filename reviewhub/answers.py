@@ -25,6 +25,7 @@ class _Job:
     target: tuple
     last: str | None
     key: str
+    edit_id: int = 0
     id: str = field(default_factory=lambda: uuid4().hex)
     state: str = "pending"
     error: str = ""
@@ -104,7 +105,8 @@ class Answers:
         key = "answer-" + sha256(request_id.encode()).hexdigest()
         target = (doc_id, workspace, version, comment_id)
         with self._lock:
-            last = self._question(target)[2]
+            _, item, last = self._question(target)
+            edit_id = item["edit_id"]
             prior = self._requests.get(key)
             if prior is not None:
                 if prior.target != target:
@@ -116,11 +118,11 @@ class Answers:
                 raise Conflict("该问题已有回答，请先追问")
             previous = last["id"] if last else None
             for job in self._pending:
-                if job.target == target and job.last == previous:
+                if job.target == target and job.last == previous and job.edit_id == edit_id:
                     return self._remember(job, key)
             if len(self._pending) >= 3:
                 raise Conflict("回答队列已满，请稍后再试")
-            job = _Job(target, previous, key)
+            job = _Job(target, previous, key, edit_id)
             self._pending.append(job)
             if len(self._pending) == 1:
                 try:
@@ -140,14 +142,15 @@ class Answers:
             doc, item, last = self._question(job.target)
             if self._recorded(job.target, job.key):
                 return
-            if (last["id"] if last else None) != job.last:
+            if item["edit_id"] != job.edit_id or (last["id"] if last else None) != job.last:
                 raise Conflict("提问已更新")
             body = self._generate(doc, item)
             if not isinstance(body, str) or not body.strip() or len(body) > 16000 or "\0" in body:
                 raise AnswerError("未获得有效的纯文本回答，请重试。")
             doc_id, workspace, version, cid = job.target
             self._store.reply(doc_id, version, cid, body, author="agent", request_id=job.key,
-                              require_open=True, workspace=workspace, expected_last_reply=job.last)
+                              require_open=True, workspace=workspace, expected_last_reply=job.last,
+                              expected_edit=job.edit_id)
         finally:
             os.close(fd)
 

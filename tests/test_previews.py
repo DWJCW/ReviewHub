@@ -52,6 +52,30 @@ class PreviewTests(unittest.TestCase):
     def delete(self):
         self.store.delete_comment("test", 1, self.comment["id"], expected_last_reply=None)
 
+    def test_upgrade_keeps_digests_and_cascades_only_removed_preview(self):
+        import sqlite3
+        from contextlib import closing
+        previews.process(self.store, self.job, lambda *args: ("original", 1.5), 0)
+        with closing(sqlite3.connect(self.store.path)) as db:
+            db.executescript("""
+                CREATE TABLE single_clip(id TEXT PRIMARY KEY NOT NULL,
+                    comment_id TEXT UNIQUE NOT NULL REFERENCES comments(id),
+                    mime TEXT NOT NULL, data BLOB NOT NULL);
+                INSERT INTO single_clip SELECT * FROM attachments;
+                DROP TABLE attachments;
+                ALTER TABLE single_clip RENAME TO attachments;
+            """)
+        store = Store(self.store.path)
+        self.assertEqual(store.get("test", 1)["comments"], [self.comment])
+        self.assertEqual(previews.previews(store, "test", 1)[self.aid]["text"], "original")
+        saved = store.edit_comment("test", 1, self.comment["id"], "", 0, [], [("audio/ogg", b"OggS2")], "add")
+        second = saved["recordings"][1]
+        previews.process(store, previews.pending(store, 0), lambda *args: ("second", 2), 0)
+        store.edit_comment("test", 1, saved["id"], "", saved["edit_id"], [self.aid], [], "remove")
+        self.assertEqual(previews.previews(store, "test", 1), {second["id"]: {"text":"second", "seconds":2}})
+        with store._db() as db:
+            self.assertEqual(db.execute("PRAGMA foreign_key_check").fetchall(), [])
+
     def test_backfill_no_agent_or_snapshot_leak(self):
         self.store.status("test", 1, self.comment["id"], "resolved")
         before = self.store.get("test", 1)

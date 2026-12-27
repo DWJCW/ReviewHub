@@ -14,7 +14,8 @@ async function answerTest(browser) {
   const now = new Date().toISOString();
   const info = {id:'sample',title:'测试问题',version:1,workspace:'research',open_count:3,updated_at:now};
   const question = {id:'q1',body:'如何核对？',status:'open',tag:'question',replies:[],created_at:now};
-  const comments = [question,{...question,id:'q2',tag:'edit',body:'文档库',audio:{id:'voice1',size:1000}},{...question,id:'q3',status:'resolved'},
+  const comments = [question,{...question,id:'q2',tag:'edit',body:'文档库',audio:{id:'voice1',size:1000},
+    recordings:[{id:'voice1',size:1000},{id:'voice2',size:2000}]},{...question,id:'q3',status:'resolved'},
     {...question,id:'q4',replies:[{id:'r1',author:'agent',body:'已回答',created_at:now}]}];
   let previewCalls = 0;
   const job = n => String(n).padStart(32,'0');
@@ -26,7 +27,7 @@ async function answerTest(browser) {
       return route.fulfill({path:path.join(__dirname,'..','reviewhub','static',p==='/'?'index.html':p.slice(1))});
     if (p==='/api/docs') return send({documents:[info],remote:true,answers:true,voice_previews:true,workspaces:[{id:'research',name:'测试',doc_count:1,open_count:3}]});
     if (p==='/api/docs/sample/previews/1') return send({voice1:++previewCalls===1 ?
-      {pending:true} : {text:'<b>ReviewHub</b> 中文语音 test '.repeat(18),seconds:65}});
+      {pending:true} : {text:'<b>ReviewHub</b> 中文语音 test '.repeat(18),seconds:65},voice2:{text:'second clip',seconds:12}});
     if (p==='/api/docs/sample') {
       const version = Number(url.searchParams.get('version') || 1);
       return send({...info,version,versions:[1,2],frame:'<p>测试</p>',comments:version===1 ? comments : []});
@@ -61,7 +62,9 @@ async function answerTest(browser) {
     const voice = page.locator('[data-voice=voice1]');
     await voice.locator('.voiceText').waitFor();
     assert.equal(await voice.locator('b').count(),0);
-    assert.match(await page.locator('.listen').innerText(),/1:05/);
+    assert.match(await page.locator('[data-clip=voice1]').innerText(),/1:05/);
+    assert.match(await page.locator('[data-clip=voice2]').innerText(),/0:12/);
+    assert.equal(await page.locator('[data-voice=voice2] .voiceText').innerText(),'second clip');
     const more = voice.locator('button');
     await more.click();
     assert.equal(await more.getAttribute('aria-expanded'),'true');
@@ -448,7 +451,7 @@ async function test() {
     },{once:true}));
     await para.click({position:{x:12,y:14}});
     await page.locator('#threads .selected').waitFor().catch(async err=>{console.error(await para.evaluate(()=>window.__click));throw err;});
-    await page.locator('.quote').click();
+    await page.locator('article .quote').click();
     await page.frames()[1].waitForFunction(()=> CSS.highlights.has('quote'));
     await page.getByText('播放语音',{exact:false}).click();
     await page.waitForFunction(()=>document.querySelector('#threads audio')?.readyState>=1);
@@ -475,6 +478,48 @@ async function test() {
       assert.equal(native.params.prompt[1].mimeType,'audio/wav');
       assert.equal(Buffer.from(native.params.prompt[1].data,'base64').subarray(0,4).toString(),'RIFF');
     }
+    // Edit a resolved comment, keeping its quote, replies and unrelated draft intact.
+    const posted = json.comments[0], edit = page.locator('.editComment');
+    await page.fill('#body','另一个草稿');
+    await edit.click();
+    assert.equal(await page.inputValue('#body'),posted.body);
+    await page.click('#sound .discard');
+    await page.fill('#body','放弃这次编辑');
+    await page.click('#cancelEdit');
+    assert.equal(await page.inputValue('#body'),'另一个草稿');
+    await edit.click();
+    await page.click('#sound .listen');
+    await page.waitForFunction(()=>document.querySelector('#sound audio')?.readyState>=1);
+    await page.fill('#body','更新的批注');
+    await page.click('#record');
+    await page.waitForSelector('#record.active');
+    await page.waitForTimeout(1150);
+    await page.click('#record');
+    await page.locator('#sound .clipRow').nth(1).waitFor();
+    await snap('edit');
+    await page.click('#submit');
+    await page.locator('article .listen').nth(1).waitFor();
+    assert.equal(await page.inputValue('#body'),'另一个草稿');
+    await page.fill('#body','');
+    await page.reload();
+    await page.locator('article .listen').nth(1).waitFor();
+    assert.equal(await page.locator('article').getAttribute('data-id'),posted.id);
+    assert.equal(await page.locator('article .quote').textContent(),selected);
+    await page.getByText('更新的批注',{exact:true}).waitFor();
+    await page.getByText('重新打开').waitFor();
+    await page.locator('.reply').waitFor();
+    await page.locator('article .listen').nth(1).click();
+    await page.waitForFunction(()=>document.querySelector('#threads audio')?.readyState>=1);
+    await page.setViewportSize({width:360,height:760});
+    await page.click('#toggle');
+    await edit.click();
+    await snap('edit-mobile');
+    await page.locator('#sound .discard').first().click();
+    await page.click('#submit');
+    await page.locator('#editDialog').waitFor({state:'hidden'});
+    assert.equal(await page.locator('article .listen').count(),1);
+    assert.notEqual(await page.locator('article .listen').getAttribute('data-clip'),posted.audio.id);
+    await page.setViewportSize({width:1360,height:860});
     fs.mkdirSync(path.join(dir,'attachments'));
     fs.mkdirSync(path.join(dir,'assets'));
     fs.writeFileSync(path.join(dir,'attachments','notes.txt'),'version two');
