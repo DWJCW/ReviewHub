@@ -1,0 +1,165 @@
+import base64
+import http.client
+import json
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import threading
+import unittest
+
+from reviewhub.reader import frame
+from reviewhub.server import Hub
+from reviewhub.store import Store
+
+
+class TestHub(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.TemporaryDirectory()
+        cls.data = Path(cls.tmp.name)
+        cls.store = Store(cls.data / 'hub.sqlite3')
+        cls.store.publish("hello", "安全阅读", "<p>hello</p>", 0)
+        cls.hub = Hub(cls.store, 0)
+        cls.thread = threading.Thread(target=cls.hub.serve_forever, daemon=True)
+        cls.thread.start()
+        cls.cookie = "rh_local_%d=%s" % (cls.hub.server_port, cls.hub.sessions.redeem(
+            cls.hub.origin, cls.hub.sessions.issue(cls.hub.origin)))
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.hub.shutdown()
+        cls.hub.server_close()
+        cls.thread.join()
+        cls.tmp.cleanup()
+
+    def request(self, path="/api/docs", payload=None, **headers):
+        conn = http.client.HTTPConnection(self.hub.host, timeout=5)
+        h = {"Cookie":self.cookie, **headers}
+        if payload is None:
+            conn.request("GET", path, headers=h)
+        else:
+            h.setdefault("Origin", self.hub.origin)
+            h.setdefault("Content-Type", "application/json")
+            conn.request("POST", path, body=json.dumps(payload), headers=h)
+        response = conn.getresponse()
+        content = response.read()
+        if response.getheader("Content-Type").startswith("application/json"):
+            content = json.loads(content)
+        self.assertEqual(response.getheader("Cache-Control"), "no-store")
+        self.assertIsNone(response.getheader("Access-Control-Allow-Origin"))
+        self.assertIn("frame-ancestors 'none'", response.getheader("Content-Security-Policy"))
+        conn.close()
+        return response.status, content
+
+    def cli(self, *args, expect=0):
+        run = subprocess.run([sys.executable, "-m", "reviewhub", "--data", str(self.data),
+                              *map(str,args)], capture_output=True, timeout=20)
+        self.assertEqual(run.returncode, expect, run.stderr)
+        return run.stdout
+
+    def test_access_boundaries(self):
+        self.assertEqual(self.hub.server_address[0], "127.0.0.1")
+        self.assertEqual(self.request(Cookie="")[0], 401)
+        self.assertEqual(self.request(Host="other.invalid")[0], 403)
+        self.assertEqual(self.request(Origin="null")[0], 403)
+        self.assertEqual(self.request(**{"Sec-Fetch-Site":"cross-site"})[0], 403)
+        self.assertEqual(self.request('/api/docs/hello/comments', {}, Origin="null")[0], 403)
+        for path in ("/api/ask-ai", "/api/publish", "/../reviewhub/store.py", "/api/docs/hello/../../", "/api/docs/hello?version=0"):
+            self.assertEqual(self.request(path)[0], 404)
+        self.assertNotIn(self.cookie.encode(), self.request("/",Cookie="")[1])
+        self.assertNotIn("html",self.request("/api/docs/hello")[1])
+
+    def test_activation_replay_and_revoke(self):
+        code = self.hub.sessions.issue(self.hub.origin)
+        auth = {"Authorization": "Bearer " + code, "Cookie": ""}
+        self.assertEqual(self.request("/api/session", {}, **auth)[0], 200)
+        self.assertEqual(self.request("/api/session", {}, **auth)[0], 401)
+        self.assertEqual(self.request(**auth)[0], 401)
+        fresh = self.hub.sessions.redeem(self.hub.origin, self.hub.sessions.issue(self.hub.origin))
+        cookie = "rh_local_%d=%s" % (self.hub.server_port, fresh)
+        self.assertEqual(self.request(Cookie=cookie)[0], 200)
+        self.assertEqual(self.request("/api/logout", {}, Cookie=cookie)[0], 200)
+        self.assertEqual(self.request(Cookie=cookie)[0], 401)
+
+    def test_reject_malformed(self):
+        path = "/api/docs/hello/comments"
+        data = dict(version=1, body="question", tag="question", request_id="a")
+        for invalid in ([],{},{"version":True},dict(data,audio={"mime":"audio/wav","data":"!!!"}),
+                        dict(data,anchor={"path":"/"}),dict(data, request_id=None)):
+            self.assertEqual(self.request(path,invalid)[0],400)
+        self.assertEqual(self.request(path,data,**{"Content-Type":"text/plain"})[0],400)
+
+    def test_voice_and_thread_and_consistent_snapshot(self):
+        root = "/api/docs/hello/"
+        data = "UklGRgAAAABXQVZF"
+        obj = dict(version=1, tag="question", anchor={"exact":"hello"}, request_id="http1",
+                   audio={"mime":"audio/wav","data":data})
+        code, item = self.request(root+"comments",obj)
+        self.assertEqual(code,200)
+        self.assertEqual(item,self.request(root+"comments",obj)[1])
+        self.assertEqual(self.request(root+"comments",dict(obj,body="changed"))[0],409)
+        audio = "/api/audio/"+item["audio"]["id"]
+        self.assertEqual(self.request(audio,Cookie="")[0],401)
+        self.assertEqual(self.request(audio),(200,base64.b64decode(data)))
+        ref = dict(version=1,comment_id=item["id"])
+        _, reply = self.request(root+"replies",dict(ref,author="agent",body="OK",request_id="http2"))
+        self.assertEqual(reply["author"],"user")
+        self.assertEqual(self.request(root+"status",dict(ref,status="resolved"))[1]["status"],"resolved")
+        self.assertEqual(self.request("/api/docs/hello?version=1")[1]["comments"][0]["status"],"resolved")
+        target = self.data/"snapshot.db"
+        self.cli("backup",target)
+        self.cli("backup",target,expect=1)
+        self.assertEqual(target.stat().st_mode & 0o077,0)
+        copy = Store(target)
+        self.assertEqual(copy.get("hello"),self.store.get("hello"))
+        self.assertEqual(copy.audio(item["audio"]["id"]),self.store.audio(item["audio"]["id"]))
+        file = self.data/"pkt.json"
+        self.cli("packet","hello",1,item["id"],"agy",file)
+        self.assertEqual(json.loads(file.read_text())["params"]["prompt"][1]["data"],data)
+        self.cli("packet","hello",1,item["id"],"agy",file,expect=1)
+        self.assertEqual(file.stat().st_mode & 0o077,0)
+
+
+class ReaderTests(unittest.TestCase):
+    def test_rebuild_inert_document(self):
+        body = frame('''<head><meta http-equiv="refresh" content="0;url=bad"><title>BAD</title></head>
+          <p data-block-id="s1" onclick="BAD">可见</p><script>BAD</script><style>BAD</style>
+          <iframe src="BAD"></iframe><svg><foreignObject>BAD</foreignObject></svg>
+          <form action="BAD"><input value="BAD"></form><img src="file:///BAD">
+          <a href="BAD">保留文字</a>&lt;script&gt;字面量''')
+        self.assertNotIn("BAD",body)
+        self.assertEqual(body.count("<script>"),1)
+        self.assertIn("保留文字",body)
+        self.assertIn('&lt;script&gt;', body)
+        self.assertIn('data-block-id="s1"', body)
+        self.assertIn("default-src 'none'",body)
+
+    def test_optional_head_close(self):
+        self.assertIn("<p>content</p>", frame("<head><title>title</title><body><p>content</p>"))
+        self.assertIn("<p>body", frame("<head><meta charset=utf-8><p>body"))
+
+    def test_truncated_bom(self):
+        from reviewhub.__main__ import read_html
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d)/"too-big.html"
+            path.write_bytes(b"\xef\xbb\xbf"+b"x"*(4*1024**2))
+            with self.assertRaises(ValueError):
+                read_html(path)
+
+
+class BootstrapTests(unittest.TestCase):
+    def test_start_seeds_only_empty_library(self):
+        from unittest.mock import patch
+        from reviewhub.__main__ import main
+        with tempfile.TemporaryDirectory() as d, patch("reviewhub.server.run") as run, \
+                patch.object(sys, "argv", ["reviewhub", "--data", d, "start"]):
+            main()
+            run.assert_called_once()
+            self.assertEqual(run.call_args.kwargs, {"launch":True})
+            store = run.call_args.args[0]
+            self.assertEqual({x["id"] for x in store.list_docs()}, {"architecture","first-review"})
+            self.assertIn('class="network"',frame(store.get("architecture")["html"]))
+            store.publish("first-review", "我的修改", "<p>新版</p>", 1)
+            main()
+            self.assertEqual(store.get("first-review")["version"],2)

@@ -1,0 +1,15 @@
+[Unit]
+Description=ReviewHub private HTTPS (Tailscale Serve)
+After=reviewhub-net.service reviewhub.service
+Requires=reviewhub-net.service
+[Service]
+Type=simple
+UMask=0077
+WorkingDirectory=%h/Documents/ReviewHub
+ExecStart=%h/Documents/ReviewHub/.venv/bin/python -B -m reviewhub private
+Restart=on-failure
+RestartSec=12
+NoNewPrivileges=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+[Install]
+WantedBy=default.target

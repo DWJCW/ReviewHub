@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="zh-CN">
+<head><meta charset="utf-8"><title>一次批注如何回到 Agent</title></head>
+<body>
+<article>
+<header class="doc-hero" data-illustration="guide">
+<div class="doc-hero-kicker">使用指南　 /　 QUICK START</div>
+<h1>一次批注如何回到 Agent</h1>
+<p class="doc-hero-sub">划选正文里的一句话，写下问题或留一段录音。回复会保存在这句话所属的文档版本中。</p>
+</header>
+<section id="start">
+<div class="section-kicker">01</div>
+<h2>从一个具体问题开始</h2>
+<p data-block-id="first-quote">发布新版本时，旧批注仍然留在原文旁边。这样即使一段话被完全改写，你也能回到当时的版本，核对自己提问时看到了什么。</p>
+<ol class="steps">
+<li><strong>选择原文</strong>划选上面第一句话。</li>
+<li><strong>留下批注</strong>问「旧版在哪里？」</li>
+<li><strong>回到上下文</strong>点击批注里的引文定位。</li>
+</ol>
+<details><summary>怎样查看旧版？</summary><p>发布第二版后，从顶部版本菜单切回 v1。不同版本的讨论独立保存，不会自动迁移。</p></details>
+</section>
+<section id="audio">
+<div class="section-kicker">02</div><h2>先试听，再决定是否提交</h2>
+<p>点「录音」后允许浏览器使用麦克风。也可以上传已有的音频。一个批注可附一段最多 8 MiB 的录音，文字可以留空。</p>
+<aside class="callout amber"><strong>录音保存在当前审阅库。</strong> 网页不做转写，也不会自动把录音发给模型。使用模型回答或直接读取原声前，请先确认允许分享的内容。导出批注 JSON 只包含附件信息，备份数据库才会带上原始音频。</aside>
+</section>
+<section id="agent">
+<div class="section-kicker">03</div><h2>让 Agent 接着回答</h2>
+<p>将本地 MCP 服务绑定到 <code>first-review</code>，在已连接的 Agent 中说「请查看第一版的文字批注并逐条回复」。回到此页点击刷新，再追问或标记为已解决。</p>
+<p>这份阅读副本只展示允许的文档元素。作者脚本、外部资源和工作区路径不会被加载。</p>
+</section>
+</article>
+</body></html>

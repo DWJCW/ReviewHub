@@ -1,0 +1,246 @@
+"""Offline CLI integration with a real argument parser, private cache and temporary store."""
+from contextlib import chdir, redirect_stdout
+import io
+import json
+import os
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from reviewhub import agent_api, agent_cli
+from reviewhub.client import Client, ORIGIN
+from reviewhub.store import Store
+
+
+class ProjectCLITests(unittest.TestCase):
+    def setUp(self):
+        tmp = self.enterContext(tempfile.TemporaryDirectory())
+        self.home = Path(tmp).resolve()
+        self.project = self.home / "研究项目"
+        self.project.mkdir()
+        self.enterContext(chdir(self.project))
+        self.enterContext(patch.dict(os.environ, {"HOME": str(self.home)}))
+        self.enterContext(patch("reviewhub.client.HTTPSConnection", side_effect=AssertionError("offline")))
+        self.store = Store(self.home / "hub.sqlite3")
+        self.requests = []
+        self.client = Client(root=self.home / "private", transport=self.transport)
+        self.enterContext(patch.object(agent_cli, "Client", return_value=self.client))
+        self.addCleanup(os.umask, os.umask(0o077))
+
+    def transport(self, path, payload=None):
+        self.requests.append((path, payload))
+        if path.startswith("/api/audio/"):
+            self.assertIsNone(payload)
+            return self.store.audio(path.removeprefix("/api/audio/"))
+        self.assertTrue(path.startswith("/api/agent/"))
+        return agent_api.run(self.store, path.removeprefix("/api/agent/"), payload, ORIGIN)
+
+    def cli(self, *args, exit_code=None):
+        output = io.StringIO()
+        with patch.object(sys, "argv", ["reviewhub.pyz", *args]), redirect_stdout(output):
+            if exit_code is None:
+                agent_cli.main()
+            else:
+                with self.assertRaises(SystemExit) as error:
+                    agent_cli.main()
+                self.assertEqual(error.exception.code, exit_code)
+        return json.loads(output.getvalue())
+
+    def file(self, relative, content):
+        path = self.project / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(content, encoding="utf-8")
+        return path
+
+    def test_bind_inherits_from_parent_until_repo_boundary(self):
+        self.assertIsNone(self.cli("where")["workspace"])
+        with self.assertRaises(SystemExit):
+            self.cli("sync")
+        with self.assertRaises(SystemExit):
+            self.cli("bind", "papers")
+        info = self.cli("bind", "papers", "--create", "论文")
+        self.assertEqual(info["project"], str(self.project))
+        self.assertEqual(info["workspace"], "papers")
+        self.assertEqual(list(self.project.iterdir()), [])
+        self.assertEqual(self.cli("bind", "papers"), info)
+        child = self.project / "child"
+        child.mkdir()
+        with chdir(child):
+            self.assertEqual(self.cli("where")["project"], str(self.project))
+            (child / ".git").mkdir()
+            self.assertIsNone(self.cli("where")["workspace"])
+            self.cli("bind", "default")
+            self.assertEqual(self.cli("where")["project"], str(child))
+        self.assertEqual(self.cli("where")["workspace"], "papers")
+        with chdir(self.home), self.assertRaises(SystemExit):
+            self.cli("bind", "papers")
+
+    def test_publish_tracks_each_workspace_and_explicit_id(self):
+        self.cli("bind", "papers", "--create", "论文")
+        source = self.file("drafts/report.htm", "\ufeff<title>研究报告</title>正文")
+        with chdir(source.parent):
+            first, = self.cli("publish", source.name, "--id", "report")["documents"]
+        self.assertEqual((first["id"], first["title"], first["version"]), ("report", "研究报告", 1))
+        self.assertEqual(self.store.get("report")["html"], "<title>研究报告</title>正文")
+        rel = "drafts/report.htm"
+        with self.assertRaises(SystemExit):
+            self.cli("publish", rel, "--id", "other")
+        source.write_text("修订版", encoding="utf-8")
+        second, = self.cli("publish", rel, "--title", "修订")["documents"]
+        self.assertEqual((second["id"], second["version"]), ("report", 2))
+        with self.assertRaises(SystemExit):
+            self.cli("publish", rel, "--workspace", "default", "--id", "report")
+        separate, = self.cli("publish", rel, "--workspace", "default")["documents"]
+        self.assertNotEqual(separate["id"], "report")
+        self.assertEqual(separate["version"], 1)
+        where = self.cli("where")
+        self.assertEqual(where["workspace"], "papers")
+        self.assertEqual(where["documents"]["papers/" + rel]["sha256"], second["sha256"])
+        self.assertEqual(where["documents"]["default/" + rel]["id"], separate["id"])
+        self.assertEqual(self.store.get("report")["workspace"], "papers")
+
+    def test_preview_is_local_and_apply_is_incremental(self):
+        self.cli("bind", "default")
+        a = self.file("reviews/a/index.html", "<title>甲</title>secret")
+        self.file("reviews/b/index.html", "正文")
+        self.file("reviews/.skip/index.html", "private")
+        self.file("reviews/b/other.html", "private")
+        self.file("reviews/nested/sub/index.html", "private")
+        self.file("index.html", "private")
+        (a.parent.parent / "folder-link").symlink_to(a.parent, target_is_directory=True)
+        (a.parent.parent / "linked").mkdir()
+        (a.parent.parent / "linked/index.html").symlink_to(a)
+        self.requests.clear()
+        preview = self.cli("sync")
+        self.assertEqual(self.requests, [])
+        self.assertEqual(self.cli("where")["documents"], {})
+        self.assertEqual(preview["mode"], "preview")
+        self.assertNotIn("secret", str(preview))
+        docs = preview["documents"]
+        self.assertEqual([d["file"] for d in docs], ["reviews/a/index.html", "reviews/b/index.html"])
+        self.assertEqual([d["base_version"] for d in docs], [0, 0])
+        self.assertEqual(len({d["doc_id"] for d in docs}), 2)
+        first = self.cli("sync", "--apply")
+        self.assertEqual(first["mode"], "publish")
+        self.assertEqual([d["id"] for d in first["documents"]], [d["doc_id"] for d in docs])
+        again = self.cli("sync", "--apply")
+        self.assertEqual([d["version"] for d in again["documents"]], [1, 1])
+        a.write_text("新内容", encoding="utf-8")
+        self.assertEqual([d["version"] for d in self.cli("sync", "--apply")["documents"]], [2, 1])
+        self.assertEqual([d["base_version"] for d in self.cli("sync")["documents"]], [2, 1])
+        self.assertEqual(len(self.store.list_docs()), 2)
+
+    def test_reject_foreign_files_links_and_invalid_batch_before_upload(self):
+        self.cli("bind", "default")
+        self.file("reviews/a/index.html", "valid")
+        oversized = self.file("reviews/b/index.html", "x" * (4 * 1024**2 + 1))
+        other = self.file("../another/index.html", "private")
+        link = self.project / "linked.html"
+        link.symlink_to(other)
+        self.requests.clear()
+        for path in (other, link, self.file("notes.txt", "text"), oversized):
+            with self.subTest(path=path), self.assertRaises(SystemExit):
+                self.cli("publish", str(path))
+        with self.assertRaises(SystemExit):
+            self.cli("sync", "--apply")
+        self.assertEqual(self.requests, [])
+        self.assertEqual(self.store.list_docs(), [])
+        self.assertEqual(self.cli("where")["documents"], {})
+
+    def test_batch_conflict_preserves_remote_and_successful_prefix(self):
+        self.cli("bind", "default")
+        paths = [self.file(f"reviews/{key}/index.html", "v1") for key in ("a", "b", "c")]
+        a, b, c = self.cli("sync", "--apply")["documents"]
+        self.store.publish(b["id"], "其他设备", "remote", 1)
+        for path in paths:
+            path.write_text("local", encoding="utf-8")
+        with self.assertRaisesRegex(SystemExit, "reviews/b/index.html"):
+            self.cli("sync", "--apply")
+        self.assertEqual(self.store.get(a["id"])["html"], "local")
+        self.assertEqual(self.store.get(b["id"])["html"], "remote")
+        self.assertEqual(self.store.get(c["id"])["html"], "v1")
+        self.assertEqual([d["base_version"] for d in self.cli("sync")["documents"]], [2, 1, 1])
+        self.cli("publish", b["file"], "--base", "2")
+        retried = self.cli("sync", "--apply")
+        self.assertEqual([d["version"] for d in retried["documents"]], [2, 3, 2])
+        self.assertEqual(self.store.get(b["id"], 2)["html"], "remote")
+
+    def test_sibling_projects_keep_separate_bindings_and_detect_stale_versions(self):
+        rel = "reviews/report/index.html"
+        self.cli("bind", "default")
+        self.file(rel, "same snapshot")
+        first, = self.cli("sync", "--apply")["documents"]
+        original = self.cli("where")
+        sibling = self.home / "独立副本"
+        self.file(sibling / rel, "different draft")
+        with chdir(sibling):
+            self.assertIsNone(self.cli("where")["workspace"])
+            self.cli("bind", "default")
+            self.assertEqual(self.cli("where")["documents"], {})
+            with self.assertRaises(SystemExit):
+                self.cli("sync", "--apply")
+            self.assertEqual(self.store.get(first["id"])["html"], "same snapshot")
+            self.assertEqual(self.cli("where")["documents"], {})
+            distinct, = self.cli("publish", rel, "--id", "independent")["documents"]
+            self.assertEqual(distinct["id"], "independent")
+            self.cli("bind", "side", "--create", "另一工作区")
+            other, = self.cli("sync", "--apply")["documents"]
+            self.assertNotEqual(first["id"], other["id"])
+            self.assertEqual(self.store.get(other["id"])["workspace"], "side")
+        self.assertEqual(self.cli("where"), original)
+
+    def test_archive_history_workspace_and_audio_modes(self):
+        self.store.create_workspace("lab", "研究")
+        self.store.publish("other", "其他", "excluded", 0)
+        self.store.publish("paper", "论文", "original", 0, workspace="lab")
+        old = self.store.comment("paper", 1, {}, "旧版", "question", ("audio/mpeg", b"ID3old"))
+        self.store.status("paper", 1, old["id"], "resolved")
+        self.store.publish("paper", "论文", "revised", 1, workspace="lab")
+        new = self.store.comment("paper", 2, {}, "新版", "edit", ("audio/mpeg", b"ID3new"))
+        newest = self.cli("archive", "lab", "--audio", "none")
+        current, = newest["snapshots"]
+        self.assertEqual((current["doc_id"], current["version"], current["recordings"]), ("paper", 2, 0))
+        self.assertFalse(any(p.startswith("/api/audio/") for p, _ in self.requests))
+        active = self.cli("archive", "lab", "--history", "--audio", "open")
+        self.assertEqual([row["recordings"] for row in active["snapshots"]], [0, 1])
+        full = self.cli("archive", "lab", "--history")
+        self.assertTrue(full["complete"])
+        self.assertEqual([row["version"] for row in full["snapshots"]], [1, 2])
+        for row, thread, audio, html in zip(full["snapshots"], [old, new], [b"ID3old", b"ID3new"],
+                                            ["original", "revised"]):
+            metadata = Path(row["comments_json"])
+            self.assertTrue(metadata.is_relative_to(self.client.root / "cache" / "lab"))
+            snapshot = json.loads(metadata.read_text(encoding="utf-8"))
+            self.assertEqual(snapshot["workspace"], "lab")
+            self.assertEqual(Path(snapshot["local_audio"][thread["id"]]).read_bytes(), audio)
+            self.assertEqual((metadata.parent.parent / "source.html.txt").read_text(encoding="utf-8"), html)
+        self.assertEqual(sum(p.startswith("/api/audio/") for p, _ in self.requests), 2)
+
+    def test_archive_partial_failure_keeps_metadata_and_returns_nonzero(self):
+        self.store.publish("voice", "录音", "source", 0)
+        item = self.store.comment("voice", 1, {}, "请核对", "edit", ("audio/mpeg", b"ID3sample"))
+
+        def broken(path, payload=None):
+            if path == "/api/audio/" + item["audio"]["id"]:
+                raise OSError("unavailable")
+            return self.transport(path, payload)
+
+        with patch.object(self.client, "request", broken):
+            result = self.cli("archive", "default", exit_code=2)
+        self.assertFalse(result["complete"])
+        row, = result["snapshots"]
+        self.assertEqual((row["failed"], row["recordings"]), (1, 0))
+        snapshot = json.loads(Path(row["comments_json"]).read_text(encoding="utf-8"))
+        self.assertEqual(snapshot["comments"][0]["id"], item["id"])
+        self.assertEqual(snapshot["local_audio"], {})
+        self.assertTrue(self.cli("archive", "default")["complete"])
+
+    def test_archive_follows_all_list_pages(self):
+        for i in range(101):
+            self.store.publish(f"d{i}", f"标题 {i}", f"正文 {i}", 0)
+        result = self.cli("archive", "default")
+        self.assertTrue(result["complete"])
+        self.assertEqual({d["doc_id"] for d in result["snapshots"]}, {f"d{i}" for i in range(101)})
+        self.assertEqual([q["offset"] for p, q in self.requests if p.endswith("/list_documents")], [0, 100])

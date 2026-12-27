@@ -1,0 +1,275 @@
+"""Loopback UI and shared review API. Private proxy ingress is isolated in private.py."""
+import base64
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+from pathlib import Path
+import re
+from http.cookies import SimpleCookie, CookieError
+from .sessions import Sessions
+from . import control, agent_api
+import sqlite3
+import threading
+
+from .reader import frame, SCRIPT_HASH, STYLE_HASH
+from .store import Conflict
+
+ROOT = Path(__file__).parent / "static"
+STATIC = {"/": ("index.html", "text/html; charset=utf-8"),
+          "/app.css": ("app.css", "text/css; charset=utf-8"),
+          "/app.js": ("app.js", "text/javascript; charset=utf-8")}
+CSP = (f"default-src 'none'; script-src 'self' '{SCRIPT_HASH}'; style-src 'self' '{STYLE_HASH}'; "
+       "img-src data:; frame-src 'self'; connect-src 'self'; media-src blob:; "
+       "object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
+LIMIT = 12 * 1024 * 1024
+LIBRARY = re.compile(r"/(?:\?(?:doc=[A-Za-z0-9_-]{1,80}|workspace=[a-z0-9][a-z0-9_-]{0,47}))?")
+DOC = r"/api/docs/([A-Za-z0-9_-]{1,80})"
+
+
+class Hub(ThreadingHTTPServer):
+    # Explicit ceiling on concurrent HTTP workers. Connections are single request.
+    def __init__(self, store, port):
+        self.store = store
+        self.sessions = Sessions()
+        self.login = None
+        self.slots = threading.BoundedSemaphore(16)
+        super().__init__(("127.0.0.1", port), Handler)
+        self.host = "127.0.0.1:" + str(self.server_port)
+        self.origin = "http://" + self.host
+
+    def process_request(self, request, address):
+        if not self.slots.acquire(False):
+            return self.shutdown_request(request)
+        request.settimeout(12)
+        try:
+            super().process_request(request, address)
+        except Exception:
+            self.slots.release()
+            raise
+
+    def process_request_thread(self, request, address):
+        try:
+            super().process_request_thread(request, address)
+        finally:
+            self.slots.release()
+
+
+class Handler(BaseHTTPRequestHandler):
+    server_version = "ReviewHub"
+    sys_version = ""
+
+    def log_message(self, *args):
+        pass  # No titles, URL parameters, credentials or audio in console.
+
+    def _send(self, status, body, mime=None):
+        if not mime:
+            body = json.dumps(body, ensure_ascii=False).encode()
+            mime = "application/json; charset=utf-8"
+        self.send_response(status)
+        self.send_header("Content-Type", mime)
+        if getattr(self, "set_cookie", None):
+            self.send_header("Set-Cookie", self.set_cookie)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Content-Security-Policy", CSP)
+        self.send_header("Cross-Origin-Resource-Policy", "same-origin")
+        self.send_header("Permissions-Policy", "camera=(), microphone=(self), geolocation=()")
+        self.send_header("Connection", "close")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _error(self, status, message):
+        self._send(status, {"error": message})
+
+    def do_GET(self):
+        try:
+            self._route()
+        except (BrokenPipeError, ConnectionResetError, TimeoutError):
+            return
+        except KeyError:
+            self._error(404, "找不到文档、版本或批注")
+        except Conflict:
+            self._error(409, "请求与已保存内容冲突，请刷新后再试")
+        except (ValueError, TypeError, OverflowError, RecursionError):
+            self._error(400, "请检查输入长度、音频格式和请求参数")
+        except sqlite3.Error:
+            self._error(503, "存储暂时不可用，请稍后重试")
+
+    do_POST = do_GET
+
+    def _local_access(self, origin, post, h):
+        sessions = self.server.sessions
+        key = "rh_local_" + str(self.server.server_port)
+        flags = "; HttpOnly; SameSite=Strict; Path=/"
+        jar = SimpleCookie()
+        try:
+            jar.load(h.get("Cookie", ""))
+        except CookieError:
+            return self._error(400, "请清理无效的 Cookie")
+        token = jar[key].value if key in jar else ""
+        if post and self.path == "/api/session":
+            auth = h.get("Authorization", "")
+            if (h.get_content_type() != "application/json" or "Transfer-Encoding" in h or
+                    len(h.get_all("Content-Length", [])) != 1 or
+                    not 0 < int(h["Content-Length"]) <= 100 or
+                    json.loads(self.rfile.read(int(h["Content-Length"]))) != {}):
+                return self._error(400, "激活请求格式错误")
+            if not auth.startswith("Bearer ") or len(h.get_all("Authorization", [])) != 1:
+                return self._error(401, "缺少激活码")
+            fresh = sessions.redeem(origin, auth[7:])
+            if not fresh:
+                return self._error(401, "无效或已过期的激活码")
+            sessions.revoke(origin, token)
+            self.set_cookie = key + "=" + fresh + flags
+            return self._send(200, {"ok": True, "remote": False})
+        if not sessions.check(origin, token):
+            return self._error(401, "请重新激活此设备")
+        if post and self.path == "/api/logout":
+            sessions.revoke(origin, token)
+            self.set_cookie = key + "=; Max-Age=0" + flags
+            return self._send(200, {"ok": True})
+        return True
+
+    def _route(self):
+        post = self.command == "POST"
+        h = self.headers
+        origin = self.server.origin
+        remote = self.server.login is not None
+        landing = remote and not post and h.get("Sec-Fetch-Mode") == "navigate" and (
+            self.path == "/install" or LIBRARY.fullmatch(self.path))
+        if (h.get_all("Host") != [self.server.host] or
+                (post or "Origin" in h) and h.get_all("Origin") != [origin] or
+                (not landing and h.get("Sec-Fetch-Site", "none") not in ("same-origin", "none"))):
+            return self._error(403, "请使用指定的同源地址访问")
+        if remote and h.get_all("Tailscale-User-Login") != [self.server.login]:
+            return self._error(403, "需要已授权的 Tailscale 身份")
+        page = "/" if LIBRARY.fullmatch(self.path) else self.path
+        if not post and page in STATIC:
+            name, mime = STATIC[page]
+            return self._send(200, (ROOT / name).read_bytes(), mime)
+        if remote and not post and page in ("/install/style.css", "/install/copy.js"):
+            if page.endswith(".css"):
+                return self._send(200, (ROOT/"install.css").read_bytes(), "text/css; charset=utf-8")
+            return self._send(200, (ROOT/"install.js").read_bytes(), "text/javascript; charset=utf-8")
+        if remote and not post and page in ("/install", "/install/reviewhub.pyz", "/install/skill"):
+            from .distribution import payload
+            content, mime = payload(page, origin)
+            if page.endswith(".pyz"):
+                self.send_header("Content-Disposition", 'attachment; filename="reviewhub.pyz"')
+            return self._send(200, content, mime)
+        if remote:
+            # Serve verifies the identity on every request. There is no private
+            # session to mint, renew or revoke, even for a stale cookie.
+            if self.path in ("/api/session", "/api/logout"):
+                return self._error(404, "私网身份由 Tailscale 管理")
+        elif not self._local_access(origin, post, h):
+            return
+        store = self.server.store
+        if not post:
+            if self.path == "/api/docs":
+                return self._send(200, {"documents": store.list_docs(), "remote": remote,
+                                        "workspaces": store.list_workspaces()})
+            if m := re.fullmatch(DOC + r"(?:\?version=([1-9][0-9]{0,8}))?", self.path):
+                doc = store.get(m[1], int(m[2]) if m[2] else None)
+                doc["frame"] = frame(doc.pop("html"))
+                return self._send(200, doc)
+            if m := re.fullmatch(r"/api/audio/([a-f0-9]{32})", self.path):
+                mime, content = store.audio(m[1])
+                return self._send(200, content, mime)
+            return self._error(404, "未找到")
+        m = re.fullmatch(DOC + r"/(comments|replies|status|move)", self.path)
+        agent = remote and re.fullmatch(r"/api/agent/([a-z_]{1,48})", self.path)
+        if not m and not agent and self.path not in ("/api/workspaces/create","/api/workspaces/rename"):
+            return self._error(404, "未找到")
+        if agent and h.get_all("X-ReviewHub-Agent") != ["1"]:
+            return self._error(403, "需要 ReviewHub 客户端")
+        if (h.get_content_type() != "application/json" or "Transfer-Encoding" in h
+                or len(h.get_all("Content-Length", [])) != 1):
+            return self._error(400, "需要 JSON 请求和明确的长度")
+        length = int(h["Content-Length"])
+        if not 0 < length <= LIMIT:
+            return self._error(413, "请求过大")
+        data = json.loads(self.rfile.read(length).decode("utf-8"))
+        if not isinstance(data, dict):
+            raise ValueError
+        if agent:
+            return self._send(200, agent_api.run(store, agent[1], data, origin))
+        if self.path == "/api/workspaces/create":
+            if set(data) not in ({"name"}, {"workspace", "name"}):
+                raise ValueError
+            return self._send(200, agent_api.new_workspace(store, **data))
+        if self.path == "/api/workspaces/rename":
+            if set(data) != {"workspace", "name"}:
+                raise ValueError
+            return self._send(200, store.rename_workspace(**data))
+        if m[2] == "move":
+            if set(data) != {"workspace", "from_workspace"}:
+                raise ValueError
+            return self._send(200, store.move_document(m[1], **data))
+        if type(data.get("version")) is not int:
+            raise ValueError
+        doc, version = m[1], data["version"]
+        if m[2] == "status":
+            result = store.status(doc, version, data.get("comment_id"), data.get("status"))
+        else:
+            rid = data.get("request_id")
+            if not isinstance(rid, str) or not rid:
+                raise ValueError
+            if m[2] == "comments":
+                audio = data.get("audio")
+                if audio is not None:
+                    if not isinstance(audio, dict) or not isinstance(audio.get("data"), str):
+                        raise ValueError
+                    audio = (audio.get("mime"), base64.b64decode(audio["data"], validate=True))
+                result = store.comment(doc, version, data.get("anchor", {}), data.get("body", ""),
+                                       data.get("tag"), audio=audio, request_id=rid)
+            else:
+                result = store.reply(doc, version, data.get("comment_id"), data.get("body"),
+                                     author="user", request_id=rid)
+        self._send(200, result)
+
+
+def controller(server, stop):
+    def handle(command):
+        if command == "open":
+            return server.origin + "/#token=" + server.sessions.issue(server.origin)
+        if command == "status":
+            return server.origin + "/"
+        if command == "revoke":
+            server.sessions.revoke_all()
+            return "已撤销此入口的全部会话与激活码"
+        if command == "stop":
+            server.sessions.revoke_all()
+            threading.Thread(target=stop, daemon=True).start()
+            return "正在关闭此入口"
+        raise ValueError("未知命令")
+    return handle
+
+
+def show(url, *, launch):
+    if launch:
+        import webbrowser
+        if webbrowser.open(url):
+            return
+    print(url, flush=True)
+
+
+def run(store, port, *, launch=False, quiet=False):
+    if launch:
+        try:
+            url = control.request(store.path.parent, "local", "open")
+        except (FileNotFoundError, ConnectionRefusedError):
+            pass
+        else:
+            return show(url, launch=True)
+    with Hub(store, port) as server:
+        handle = controller(server, server.shutdown)
+        with control.listen(store.path.parent, "local", handle):
+            print("仅本机。激活链接 10 分钟内可用一次，请勿转发。按 Ctrl+C 停止。", flush=True)
+            if not quiet:
+                show(handle("open"), launch=launch)
+            try:
+                server.serve_forever()
+            except KeyboardInterrupt:
+                pass

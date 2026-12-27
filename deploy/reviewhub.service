@@ -1,0 +1,15 @@
+[Unit]
+Description=ReviewHub local reader (SSH forwarding only)
+
+[Service]
+Type=simple
+UMask=0077
+WorkingDirectory=%h/Documents/ReviewHub
+ExecStart=%h/Documents/ReviewHub/.venv/bin/python -B -m reviewhub serve --port 18876 --seed --quiet
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=true
+RestrictAddressFamilies=AF_UNIX AF_INET
+
+[Install]
+WantedBy=default.target

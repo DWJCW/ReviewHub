@@ -1,0 +1,11 @@
+[Unit]
+Description=ReviewHub dedicated private network (userspace)
+[Service]
+Type=simple
+UMask=0077
+ExecStart=%h/Documents/ReviewHub/.tailscale/tailscaled --tun=userspace-networking --no-logs-no-support --statedir=%h/.local/share/ReviewHub/tailscale --socket=%h/.local/share/ReviewHub/tailscale/tailscaled.sock
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=true
+[Install]
+WantedBy=default.target

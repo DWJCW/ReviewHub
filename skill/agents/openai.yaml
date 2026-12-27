@@ -1,0 +1,4 @@
+interface:
+  display_name: "ReviewHub 私网审阅"
+  short_description: "按项目发布审阅文档、读取文字与语音批注并回帖"
+  default_prompt: "使用 $reviewhub 查看当前项目待回复的批注，核对选文、历史版本和语音原件，先汇总建议。"

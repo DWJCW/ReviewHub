@@ -1,0 +1,92 @@
+"""Build a constrained reading copy, never interpolate raw author markup."""
+from base64 import b64encode
+from hashlib import sha256
+from html import escape
+from html.parser import HTMLParser
+from pathlib import Path
+import re
+
+_ROOT = Path(__file__).parent
+_ART = {key: (_ROOT / (key + ".svg")).read_text(encoding="utf8") for key in ("guide", "topology")}
+_SCRIPT = (_ROOT / "bridge.js").read_text(encoding="utf8")
+_STYLE = (_ROOT / "article.css").read_text(encoding="utf8")
+
+
+def _hash(text):
+    return "sha256-" + b64encode(sha256(text.encode()).digest()).decode()
+
+
+SCRIPT_HASH, STYLE_HASH = _hash(_SCRIPT), _hash(_STYLE)
+_TAGS = set("""article section header footer aside div p span h1 h2 h3 h4 h5 h6 small b i u strong
+em blockquote ul ol li dl dt dd pre code kbd br hr table caption thead tbody tr th td tfoot
+details summary sub sup s mark figure figcaption img abbr cite time ins del main""".split())
+_SKIP = set("head title script style iframe object template noscript svg math xmp textarea".split())
+_CLASSES = set("doc-hero doc-hero-kicker doc-hero-sub section-kicker callout callout-title "
+               "eq-card eq-main eq-caption figure-card figure-caption table-wrap amber "
+               "steps eyebrow network".split())
+
+
+class Reader(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.output = []
+        self.skip = []
+        self.count = 0
+
+    def handle_starttag(self, tag, attrs):
+        self.count += 1
+        if self.count > 50000:
+            raise ValueError("too many elements")
+        # HTML allows the closing head tag to be omitted.
+        if self.skip == ["head"] and (tag in _TAGS or tag == "body"):
+            self.skip.clear()
+        if tag in _SKIP:
+            self.skip.append(tag)
+        if self.skip or tag not in _TAGS:
+            return
+        data = dict(attrs)
+        attr = ""
+        block = data.get("data-block-id") or data.get("id")
+        if block and re.fullmatch(r"[a-zA-Z0-9_.:-]{1,100}", block):
+            attr += f' data-block-id="{block}"'
+        classes = sorted(_CLASSES.intersection((data.get("class") or "").split()))
+        if classes:
+            attr += ' class="' + " ".join(classes) + '"'
+        if tag == "img":
+            src = data.get("src") or ""
+            alt = escape((data.get("alt") or "图像")[:250])
+            if not re.fullmatch(r"data:image/(?:png|jpeg|webp);base64,[a-zA-Z0-9+/]+=*", src):
+                self.output.append(f"<small>〔{alt} · 外部图片未载入〕</small>")
+                return
+            attr += f' src="{src}" alt="{alt}"'
+        self.output.append(f"<{tag}{attr}>")
+        if tag == "header" and data.get("data-illustration") in _ART and not getattr(self, "illustrated", False):
+            self.illustrated = True
+            self.output.append(_ART[data["data-illustration"]].strip())
+
+    def handle_endtag(self, tag):
+        if self.skip:
+            if tag == self.skip[-1]:
+                self.skip.pop()
+        elif tag in _TAGS and tag not in ("img", "br", "hr"):
+            self.output.append(f"</{tag}>")
+
+    def handle_data(self, data):
+        if not self.skip:
+            self.output.append(escape(data))
+
+
+def frame(html):
+    reader = Reader()
+    try:
+        reader.feed(html)
+        reader.close()
+        body = "".join(reader.output)
+    except (ValueError, AssertionError, RecursionError):
+        body = "<p>此文档结构过于复杂，无法安全预览。请简化 HTML 后发布新版本。</p>"
+    csp = (f"default-src 'none'; script-src '{SCRIPT_HASH}'; style-src '{STYLE_HASH}'; "
+           "img-src data:; base-uri 'none'; form-action 'none'")
+    return (f'<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">'
+            f'<meta http-equiv="Content-Security-Policy" content="{csp}">'
+            f'<style>{_STYLE}</style><script>{_SCRIPT}</script></head>'
+            f'<body>{body}</body></html>')

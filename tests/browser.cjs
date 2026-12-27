@@ -1,0 +1,304 @@
+// Optional integration test. Use an isolated browser with a simulated microphone.
+const { chromium } = require('playwright-core');
+const { spawn, execFileSync } = require('node:child_process');
+const fs = require('node:fs'), os = require('node:os'), path = require('node:path');
+const assert = require('node:assert/strict');
+const { createInterface } = require('node:readline');
+const py = process.env.PYTHON || 'python3';
+// Fully intercepted HTTPS origin. This test never contacts a model or a deployed site.
+async function answerTest(browser) {
+  const page = await browser.newPage({viewport:{width:390,height:844}});
+  page.setDefaultTimeout(8000);
+  const errors = [], requests = [], polls = [];
+  page.on('pageerror',err => errors.push(err.message));
+  const now = new Date().toISOString();
+  const info = {id:'sample',title:'测试问题',version:1,workspace:'research',open_count:3,updated_at:now};
+  const question = {id:'q1',body:'如何核对？',status:'open',tag:'question',replies:[],created_at:now};
+  const comments = [question,{...question,id:'q2',tag:'edit'},{...question,id:'q3',status:'resolved'},
+    {...question,id:'q4',replies:[{id:'r1',author:'agent',body:'已回答',created_at:now}]}];
+  const job = n => String(n).padStart(32,'0');
+  await page.route('**/*', async route => {
+    const request = route.request(), url = new URL(request.url());
+    const send = (json,status=200) => route.fulfill({json,status});
+    const p = url.pathname;
+    if (['/','/app.js','/app.css'].includes(p))
+      return route.fulfill({path:path.join(__dirname,'..','reviewhub','static',p==='/'?'index.html':p.slice(1))});
+    if (p==='/api/docs') return send({documents:[info],remote:true,answers:true,workspaces:[{id:'research',name:'测试',doc_count:1,open_count:3}]});
+    if (p==='/api/docs/sample') {
+      const version = Number(url.searchParams.get('version') || 1);
+      return send({...info,version,versions:[1,2],frame:'<p>测试</p>',comments:version===1 ? comments : []});
+    }
+    if (p==='/api/docs/sample/replies') {
+      const reply = {id:'next',author:'user',body:request.postDataJSON().body,created_at:now};
+      question.replies.push(reply);
+      return send(reply);
+    }
+    if (p==='/api/docs/sample/answer') {
+      requests.push(request.postDataJSON());
+      const n = requests.length;
+      return send({job_id:job(n),state:n===2?'failed':'pending',error:'生成失败，请重试。'});
+    }
+    if (p.startsWith('/api/answers/')) {
+      const id = p.split('/').pop();
+      polls.push(id);
+      if (id===job(3)) return send({error:'任务已过期'},404);
+      question.replies.push({id,author:'agent',body:'模拟回复',created_at:now});
+      return send({state:'done',job_id:id});
+    }
+    return route.abort();
+  });
+  try {
+    await page.goto('https://reviewhub.invalid/?doc=sample');
+    await page.click('#toggle');
+    const ask = page.locator('.aiAnswer');
+    await ask.waitFor();
+    assert.equal(await ask.count(),1);
+    await ask.click();
+    assert.match(await page.locator('#answerDetails').innerText(),/OpenAI/);
+    await page.click('#cancelAnswer');
+    assert.equal(requests.length,0);
+    await ask.click();
+    await page.click('#confirmAnswer');
+    await page.locator('.aiAnswer:disabled').waitFor();
+    await page.fill('#body','未提交批注');
+    const thread = page.locator('article[data-id=q1]');
+    await thread.getByRole('button',{name:'回复',exact:true}).click();
+    const draft = thread.locator('textarea');
+    await draft.fill('追问草稿');
+    await thread.getByText('模拟回复').waitFor();
+    assert.equal(await ask.count(),0);
+    assert.equal(await draft.inputValue(),'追问草稿');
+    assert.equal(await page.inputValue('#body'),'未提交批注');
+    assert.equal(await draft.evaluate(e=>e===document.activeElement),true);
+    await page.fill('#body','');
+    await thread.getByRole('button',{name:'发送回复'}).click();
+    await ask.click();
+    await thread.getByText('生成失败，请重试。').waitFor();
+    await ask.click();
+    await thread.getByText(/回答任务已过期/).waitFor();
+    await page.setViewportSize({width:1360,height:860});
+    await ask.click();
+    await page.locator('.aiAnswer:disabled').waitFor();
+    await page.selectOption('#version','2');
+    await page.locator('article').first().waitFor({state:'detached'});
+    await page.waitForResponse(r=>r.url().endsWith('/answers/'+job(4)));
+    assert.equal(await page.locator('.reply').count(),0);
+    assert.deepEqual(polls,[job(1),job(3),job(4)]);
+    assert.equal(new Set(requests.map(r=>r.request_id)).size,4);
+    assert(requests.every(r=>r.workspace==='research' && r.version===1 && r.comment_id==='q1'));
+    assert.deepEqual(errors,[]);
+  } finally { await page.close(); }
+}
+async function workspaceTest(page, snap) {
+  const choose = id => page.click('#workspaceList .workspaceItem[data-id="' + id + '"]');
+  const save = async () => {
+    await page.click('#workspaceSave');
+    await page.locator('#workspaceDialog').waitFor({state:'hidden'});
+  };
+  await page.click('#home');
+  await page.click('#newWorkspace');
+  await page.fill('#workspaceName','研究笔记');
+  await page.fill('#workspaceSlug','research');
+  await save();
+  assert.equal(new URL(page.url()).search,'?workspace=research');
+  assert.equal(await page.locator('#documents .docRow').count(),0);
+  await page.click('#renameWorkspace');
+  await page.fill('#workspaceName','论文精读');
+  await save();
+  assert.equal(await page.locator('#libraryTitle').textContent(),'论文精读');
+  await choose('');
+  await page.click('.moveDoc[data-id="first-review"]');
+  await page.selectOption('#moveTarget','research');
+  await save();
+  assert.equal(await page.locator('.docRow button').count(),0);
+  await choose('default');
+  assert.equal(await page.locator('.docRow').count(),1);
+  await choose('research');
+  await page.reload();
+  await page.locator('.docRow[data-id="first-review"]').waitFor();
+  assert.equal(await page.locator('.docRow').count(),1);
+  await snap('workspace');
+  await page.click('.docRow[data-id="first-review"]');
+  await page.locator('main').waitFor();
+  assert.equal(new URL(page.url()).search,'?doc=first-review');
+  await page.reload();
+  await page.selectOption('#version','1');
+  await page.locator('.reply').waitFor();
+  await page.click('#tocBtn');
+  await page.getByText('research',{exact:true}).and(page.locator('.chapterSpace code')).waitFor();
+  await page.click('#home');
+  await page.locator('#library').waitFor();
+  assert.equal(new URL(page.url()).search,'?workspace=research');
+  await page.goBack();
+  await page.locator('main').waitFor();
+  await page.goForward();
+  await page.locator('#library').waitFor();
+  await page.setViewportSize({width:390,height:844});
+  await page.click('#workspaceToggle');
+  const move = await page.locator('.moveDoc').boundingBox();
+  const version = await page.locator('.docRow .latest').boundingBox();
+  assert(version.y >= move.y + move.height, 'Version should sit below the Move action');
+  await snap('mobile-workspaces');
+  await choose('');
+  assert.equal(await page.locator('.docRow').count(),2);
+  assert(await page.evaluate(()=>document.querySelector('#library').scrollWidth<=innerWidth));
+  await page.click('#workspaceToggle');
+  await page.click('#newWorkspace');
+  const longName = '多模态文档归档 · ' + 'LongWorkspace'.repeat(4);
+  await page.fill('#workspaceName',longName);
+  await save();
+  assert(new URL(page.url()).searchParams.get('workspace'));
+  assert.equal(await page.locator('#libraryTitle').textContent(),longName);
+  await page.click('#workspaceToggle');
+  assert(await page.evaluate(()=>document.querySelector('#library').scrollWidth<=innerWidth));
+  await page.locator('#toast').waitFor({state:'hidden'});
+  await snap('mobile-long-workspace');
+  await page.setViewportSize({width:1360,height:860});
+  await snap('long-workspace');
+  await choose('');
+  await snap('all-workspaces');
+}
+async function test() {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(),'review-qa-'));
+  const args = ['-m','reviewhub','--data',dir];
+  execFileSync(py, [...args, 'demo']);
+  execFileSync(py,[...args,'publish','architecture','examples/architecture.html','--title','把审阅留在自己的服务器上']);
+  const server = spawn(py, [...args, 'serve','--port','0'],{stdio:['ignore','pipe','inherit']});
+  let browser, page;
+  const errors = [];
+  try {
+    let url;
+    for await (const line of createInterface({input:server.stdout})) {
+      if (line.startsWith('http://')) {url=line;break;}
+    }
+    assert(url);
+    browser = await chromium.launch({executablePath:process.env.CHROME,
+      args:['--use-fake-device-for-media-stream','--use-fake-ui-for-media-stream']});
+    page = await browser.newPage({viewport:{width:1360,height:860}});
+    page.setDefaultTimeout(6000);
+    page.on('pageerror', e=>errors.push(e.message));
+    page.on('console', m=>{ if(m.type()==='error' && !(m.text().includes('401') && m.location().url.endsWith('/api/docs'))) errors.push(m.text()); });
+    await page.goto(url);
+    assert(!page.url().includes('token='));
+    const snap = async name => { if(process.env.SHOTS) await page.screenshot({path:path.join(process.env.SHOTS,name+'.png')}); };
+    await page.locator('#library').waitFor();
+    assert.equal(await page.locator('#documents .docRow').count(),2);
+    await snap('library');
+    await page.fill('#search','自己的服务器');
+    assert.equal(await page.locator('#documents .docRow').count(),1);
+    await page.fill('#search','');
+    await page.click('#pendingFilter');
+    assert.equal(await page.locator('#documents .docRow').count(),0);
+    await page.click('#pendingFilter');
+    await page.click('#documents .docRow[data-id="first-review"]');
+    const frame = page.frameLocator('iframe');
+    const para = frame.locator('[data-block-id=first-quote]');
+    await para.waitFor();
+    const cookie = (await page.context().cookies()).find(c=>c.name.startsWith('rh_local_'));
+    assert(cookie && cookie.httpOnly && cookie.sameSite==='Strict');
+    assert.equal(await page.evaluate(()=>document.cookie),'');
+    await page.reload();
+    await para.waitFor();
+
+    await snap('reader');
+    await page.click('#tocBtn');
+    assert.equal(await page.locator('#chapters button').count(),4);
+    await page.locator('#chapters button').last().click();
+    await page.click('#tocBtn');
+    await page.locator('#chapters button').first().click();
+    await page.click('#fontBtn');
+    await page.frames()[1].waitForFunction(()=>document.documentElement.classList.contains('large'));
+    await page.click('#fontBtn');
+    await page.click('#panelBtn');
+    assert(!await page.locator('aside').isVisible());
+    await page.click('#panelBtn');
+    await para.evaluate(el => {
+      const r = document.createRange(); r.setStart(el.firstChild,0); r.setEnd(el.firstChild,18);
+      getSelection().removeAllRanges(); getSelection().addRange(r);
+    });
+    await page.locator('#quote').waitFor();
+    await page.fill('#body','第一版的批注怎样保留？');
+    await page.click('#record');
+    await page.waitForSelector('#record.active');
+    await page.waitForTimeout(1250);
+    await page.locator('#meter').waitFor();
+    await snap('record');
+    await page.click('#record');
+    await page.locator('#sound audio').waitFor();
+    await page.click('#submit');
+    await page.locator('#threads article').waitFor();
+    assert.equal(await page.locator('.aiAnswer').count(),0);
+    await page.frames()[1].waitForFunction(()=>CSS.highlights.get('saved')?.size===1);
+    await para.evaluate(()=>document.addEventListener('click', e=>{
+      window.__click=[e.clientX,e.clientY,getSelection().isCollapsed,[...CSS.highlights.get('saved')][0].getBoundingClientRect().toJSON()];
+    },{once:true}));
+    await para.click({position:{x:12,y:14}});
+    await page.locator('#threads .selected').waitFor().catch(async err=>{console.error(await para.evaluate(()=>window.__click));throw err;});
+    await page.locator('.quote').click();
+    await page.frames()[1].waitForFunction(()=> CSS.highlights.has('quote'));
+    await page.getByText('播放语音',{exact:false}).click();
+    await page.waitForFunction(()=>document.querySelector('#threads audio')?.readyState>=1);
+    await page.getByRole('button',{name:'回复',exact:true}).click();
+    await page.getByLabel('回复内容').fill('回到顶部的 v1 即可。');
+    await page.getByRole('button',{name:'发送回复'}).click();
+    await page.locator('.reply').waitFor();
+    await page.getByRole('button',{name:'解决',exact:true}).click();
+    await page.getByText('重新打开').waitFor();
+    await page.locator('#toast').waitFor({state:'hidden'});
+    await snap('thread');
+    const download = page.waitForEvent('download');
+    await page.click('#export');
+    const json = JSON.parse(fs.readFileSync(await (await download).path()));
+    assert.equal(json.comments.length,1);
+    assert.equal(json.comments[0].replies.length,1);
+    if (process.env.TEST_CONVERT) {
+      const packet = path.join(dir,'one.json');
+      execFileSync(py,[...args,'packet','first-review','1',json.comments[0].id,'agy',packet,'--convert']);
+      const native = JSON.parse(fs.readFileSync(packet));
+      assert.equal(native.params.prompt[1].mimeType,'audio/wav');
+      assert.equal(Buffer.from(native.params.prompt[1].data,'base64').subarray(0,4).toString(),'RIFF');
+    }
+    fs.writeFileSync(path.join(dir,'new.html'),'<h1>修订版</h1><script>parent.location="https://invalid.test"</script><img src="https://invalid.test/x" onerror="alert(1)">');
+    execFileSync(py,[...args,'publish','first-review',path.join(dir,'new.html'),'--title','修订版','--base','1']);
+    await page.click('#reload');
+    await page.locator('#version option[value="2"]').waitFor({state:'attached'});
+    await page.selectOption('#version','2');
+    await frame.getByText('修订版').waitFor();
+    assert.equal(await page.locator('#threads article').count(),0);
+    assert.equal(await frame.locator('script').count(),1);
+    assert.equal(await frame.locator('img').count(),0);
+    await page.selectOption('#version','1');
+    await para.waitFor();
+    await page.setViewportSize({width:390,height:844});
+    await page.locator('#toast').waitFor({state:'hidden'});
+    assert(!await page.locator('#filters').isVisible());
+    await snap('mobile');
+    await page.click('#toggle');
+    await page.locator('.reply').waitFor();
+    await snap('mobile-thread');
+    assert(await page.evaluate(()=>document.body.scrollWidth<=innerWidth));
+    await page.click('#home');
+    await page.locator('#library').waitFor();
+    await snap('mobile-library');
+    assert(await page.evaluate(()=>document.body.scrollWidth<=innerWidth));
+    await page.setViewportSize({width:1360,height:860});
+    await page.click('#documents .docRow[data-id="architecture"]');
+    await frame.getByText('把审阅留在自己的服务器上',{exact:true}).waitFor();
+    await page.locator('#toast').waitFor({state:'hidden'});
+    await snap('plan');
+    await workspaceTest(page,snap);
+    await page.click('#logout');
+    await page.locator('#login').waitFor();
+    assert.deepEqual(errors,[]);
+    await answerTest(browser);
+    console.log('Browser PASS · selection / voice / playback / thread / revisions / isolation / mobile / workspaces / lock / simulated AI answer');
+  } catch(e) {
+    console.error(errors, page && await page.locator('body').innerText().catch(()=>''));
+    throw e;
+  } finally {
+    if(browser) await browser.close();
+    server.kill();
+    fs.rmSync(dir,{recursive:true,force:true});
+  }
+}
+test().catch(e=>{console.error(e);process.exitCode=1;});
