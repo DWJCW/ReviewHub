@@ -58,3 +58,4 @@ button:is([data-download],[data-skill]) {
   border-radius:.5em; cursor:pointer; overflow-wrap:anywhere; text-align:left;
 }
 button:is([data-download],[data-skill]):hover { background:#d8eee8 }
+::highlight(strike){background:#ff647324;text-decoration:line-through solid #ca293e 2px}

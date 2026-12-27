@@ -204,7 +204,7 @@ class Handler(BaseHTTPRequestHandler):
                 mime, content = store.audio(m[1])
                 return self._send(200, content, mime)
             return self._error(404, "未找到")
-        m = re.fullmatch(DOC + r"/(comments|replies|tag|status|move|answer)", self.path)
+        m = re.fullmatch(DOC + r"/(comments|replies|tag|status|move|answer|delete)", self.path)
         if upload := re.fullmatch(r"/api/pdf/([a-f0-9]{32})/([0-9]{1,3})", self.path):
             if (h.get_content_type() != "application/octet-stream" or "Transfer-Encoding" in h
                     or len(h.get_all("Content-Length", [])) != 1):
@@ -261,7 +261,11 @@ class Handler(BaseHTTPRequestHandler):
         if type(data.get("version")) is not int:
             raise ValueError
         doc, version = m[1], data["version"]
-        if m[2] == "tag":
+        if m[2] == "delete":
+            if set(data) != {"version", "comment_id", "expected_last_reply"}:
+                raise ValueError
+            result = store.delete_comment(doc, **data)
+        elif m[2] == "tag":
             result = store.set_tag(doc, version, data.get("comment_id"), data.get("tag"))
         elif m[2] == "status":
             result = store.status(doc, version, data.get("comment_id"), data.get("status"))

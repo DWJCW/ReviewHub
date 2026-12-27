@@ -14,6 +14,13 @@
       img.src = url;
   });
   let timer;
+  function dismiss() {
+    clearTimeout(timer);
+    parent.postMessage({type:"dismissSelection"}, "*");
+  }
+  addEventListener("scroll", dismiss, true);
+  addEventListener("keydown", e => { if (e.key === "Escape") dismiss(); });
+  document.addEventListener("pointerdown", dismiss);
   function report() {
     const selection = getSelection();
     if (!selection?.rangeCount || selection.isCollapsed) return;
@@ -32,11 +39,12 @@
     // Avoid tearing surrogate pairs at a context boundary.
     const prefix = left.toString().slice(-64).replace(/^[\uDC00-\uDFFF]/, "");
     const suffix = right.toString().slice(0, 64).replace(/[\uD800-\uDBFF]$/, "");
-    parent.postMessage({type:"selection", anchor:{exact, prefix, suffix, blockId}}, "*");
+    const {left:x,top,bottom,width} = range.getBoundingClientRect();
+    parent.postMessage({type:"selection", rect:{left:x,top,bottom,width}, anchor:{exact, prefix, suffix, blockId}}, "*");
   }
   document.addEventListener("selectionchange", () => {
-    clearTimeout(timer);
-    timer = setTimeout(report, 240);
+    dismiss();
+    timer = setTimeout(report, 160);
   });
 
   // Text offsets and DOM ranges refer to the immutable reading copy.
@@ -93,14 +101,15 @@
     if (e.data?.type === "marks" && highlight && Array.isArray(e.data.items)) {
       const map = new Map();
       marks = [];
-      for (const {anchor,id} of e.data.items.slice(0,200)) {
+      for (const {anchor,id,strike} of e.data.items.slice(0,200)) {
         if (!anchor?.exact) continue;
         const key = JSON.stringify(anchor);
         if (!map.has(key)) map.set(key,locate(anchor));
         const r = map.get(key);
-        if (r) marks.push({id,r});
+        if (r) marks.push({id,r,strike});
       }
-      CSS.highlights.set("saved",new Highlight(...marks.map(m=>m.r)));
+      for (const [key, strike] of [["saved",false],["strike",true]])
+        CSS.highlights.set(key,new Highlight(...marks.filter(m=>!!m.strike===strike).map(m=>m.r)));
       CSS.highlights.delete("quote");
       return;
     }

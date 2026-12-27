@@ -131,7 +131,7 @@ class TestHub(unittest.TestCase):
         self.assertEqual(self.request(root+"status",dict(ref,status="resolved"))[1]["status"],"resolved")
         self.assertEqual(self.request("/api/docs/hello?version=1")[1]["comments"][0]["status"],"resolved")
         self.assertEqual(self.request(root+"tag",dict(ref,tag="unknown"))[0],400)
-        for tag in ("discuss", "edit", "question"):
+        for tag in ("discuss", "delete", "edit", "question"):
             self.assertEqual(self.request(root+"tag",dict(ref,tag=tag)),(200,{"tag":tag}))
             saved = self.request("/api/docs/hello?version=1")[1]["comments"][0]
             self.assertEqual((saved["tag"],saved["status"],saved["replies"]), (tag,"resolved",[reply]))
@@ -147,6 +147,18 @@ class TestHub(unittest.TestCase):
         self.assertEqual(json.loads(file.read_text())["params"]["prompt"][1]["data"],data)
         self.cli("packet","hello",1,item["id"],"agy",file,expect=1)
         self.assertEqual(file.stat().st_mode & 0o077,0)
+
+        remove = dict(ref, expected_last_reply=reply["id"])
+        self.assertEqual(self.request(root+"delete",remove,Cookie="")[0],401)
+        self.assertEqual(self.request(root+"delete",remove,Origin="null")[0],403)
+        self.assertEqual(self.request(root+"delete",ref)[0],400)
+        self.assertEqual(self.request(root+"delete",dict(remove,version=2))[0],404)
+        self.assertEqual(self.request(root+"delete",dict(remove,expected_last_reply=None))[0],409)
+        self.assertEqual(self.request(audio)[0],200)
+        self.assertEqual(self.request(root+"delete",remove),(200,{"id":item["id"]}))
+        self.assertEqual(self.request(audio)[0],404)
+        self.assertEqual(self.request(root+"comments",obj)[0],409)
+        self.assertEqual(self.store.get("hello")["comments"],[])
 
 
 class ReaderTests(unittest.TestCase):

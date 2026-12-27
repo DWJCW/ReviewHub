@@ -60,6 +60,11 @@ CREATE TABLE IF NOT EXISTS comments (
     FOREIGN KEY (doc_id, version) REFERENCES revisions(doc_id, version)
 );
 CREATE INDEX IF NOT EXISTS comments_revision ON comments(doc_id, version);
+-- Keep the original tag CHECK and foreign keys intact on existing libraries.
+-- Older readers see deletion requests as editing suggestions.
+CREATE TABLE IF NOT EXISTS deletion_marks (
+    comment_id TEXT PRIMARY KEY NOT NULL REFERENCES comments(id) ON DELETE CASCADE
+);
 CREATE TABLE IF NOT EXISTS attachments (
     id TEXT PRIMARY KEY NOT NULL,
     comment_id TEXT UNIQUE NOT NULL REFERENCES comments(id),
@@ -233,9 +238,12 @@ def _comments(db, doc_id, version, comment_id=None):
     if comment_id is not None:
         where += " AND c.id=?"
         params += (comment_id,)
-    rows = db.execute("""SELECT c.id,c.anchor,c.body,c.tag,c.status,c.created_at,
+    rows = db.execute("""SELECT c.id,c.anchor,c.body,
+                         CASE WHEN m.comment_id IS NULL THEN c.tag ELSE 'delete' END AS tag,
+                         c.status,c.created_at,
                          a.id AS audio_id,a.mime,length(a.data) AS size,h.sha256
-                         FROM comments c LEFT JOIN attachments a ON a.comment_id=c.id
+                         FROM comments c LEFT JOIN deletion_marks m ON m.comment_id=c.id
+                         LEFT JOIN attachments a ON a.comment_id=c.id
                          LEFT JOIN attachment_digests h ON h.audio_id=a.id"""
                       + where + " ORDER BY c.rowid", params)
     comments = {}
@@ -545,13 +553,15 @@ class Store:
                     ORDER BY last_author DESC,updated_at DESC,c.rowid DESC
                     LIMIT ? OFFSET ?
                 )
-                SELECT p.workspace,c.doc_id,v.title,c.version,c.id AS comment_id,c.tag,c.status,
+                SELECT p.workspace,c.doc_id,v.title,c.version,c.id AS comment_id,
+                    CASE WHEN m.comment_id IS NULL THEN c.tag ELSE 'delete' END AS tag,c.status,
                     (SELECT max(version) FROM revisions WHERE doc_id=c.doc_id) AS latest_version,
                     substr(c.body,1,240) AS body,c.anchor,
                     EXISTS(SELECT 1 FROM attachments WHERE comment_id=c.id) AS has_audio,
                     (SELECT count(*) FROM replies WHERE comment_id=c.id) AS reply_count,
                     p.last_author,substr(coalesce(r.body,c.body),1,240) AS last_body,p.updated_at
                 FROM page p JOIN comments c ON c.rowid=p.cid
+                LEFT JOIN deletion_marks m ON m.comment_id=c.id
                 JOIN revisions v ON v.doc_id=c.doc_id AND v.version=c.version
                 LEFT JOIN replies r ON r.rowid=p.rid
                 ORDER BY p.last_author DESC,p.updated_at DESC,p.cid DESC""", (*params, limit, offset))
@@ -569,8 +579,11 @@ class Store:
         _doc(doc_id)
         _version(version)
         anchor = _anchor(anchor)
-        body = _text(body, "body", 16000, empty=audio is not None).strip()
-        if tag not in ("question", "edit", "discuss"):
+        deletion = tag == "delete"
+        if deletion and not json.loads(anchor)["exact"].strip():
+            raise ValueError("deletion requires selected text")
+        body = _text(body, "body", 16000, empty=audio is not None or deletion).strip()
+        if tag not in ("question", "edit", "discuss", "delete"):
             raise ValueError("invalid tag")
         attachment = _audio(audio) if audio is not None else None
         fingerprint = (attachment[0], sha256(attachment[1]).hexdigest()) if attachment else None
@@ -583,7 +596,9 @@ class Store:
             if cid is None:
                 cid, now = uuid4().hex, _now()
                 db.execute("""INSERT INTO comments (id,doc_id,version,anchor,body,tag,created_at)
-                              VALUES (?,?,?,?,?,?,?)""", (cid, doc_id, version, anchor, body, tag, now))
+                              VALUES (?,?,?,?,?,?,?)""", (cid, doc_id, version, anchor, body, "edit" if deletion else tag, now))
+                if deletion:
+                    db.execute("INSERT INTO deletion_marks VALUES (?)", (cid,))
                 if attachment:
                     aid = uuid4().hex
                     db.execute("INSERT INTO attachments (id,comment_id,mime,data) VALUES (?,?,?,?)",
@@ -591,7 +606,10 @@ class Store:
                     db.execute("INSERT INTO attachment_digests(audio_id,sha256) VALUES (?,?)",
                                (aid, fingerprint[1]))
                 _event(db, doc_id, version, "comment", cid, now, receipt)
-            return _comments(db, doc_id, version, cid)[0]
+            saved = _comments(db, doc_id, version, cid)
+            if not saved:
+                raise Conflict("comment already deleted")
+            return saved[0]
 
     def audio(self, audio_id):
         _text(audio_id, "audio ID", 128)
@@ -635,15 +653,43 @@ class Store:
             _event(db, doc_id, version, "reply", rid, now, receipt)
             return dict(id=rid, author=author, body=body, created_at=now)
 
+    def delete_comment(self, doc_id, version, comment_id, expected_last_reply):
+        _doc(doc_id)
+        _version(version)
+        with self._db(write=True) as db:
+            _require_comment(db, doc_id, version, comment_id)
+            latest = db.execute("SELECT id FROM replies WHERE comment_id=? ORDER BY rowid DESC LIMIT 1",
+                                (comment_id,)).fetchone()
+            if (latest["id"] if latest else None) != expected_last_reply:
+                raise Conflict("discussion changed")
+            db.execute("""DELETE FROM attachment_digests WHERE audio_id IN
+                          (SELECT id FROM attachments WHERE comment_id=?)""", (comment_id,))
+            db.execute("DELETE FROM attachments WHERE comment_id=?", (comment_id,))
+            db.execute("DELETE FROM replies WHERE comment_id=?", (comment_id,))
+            db.execute("DELETE FROM comments WHERE id=?", (comment_id,))
+            # Retain the retry ledger so a delayed submission cannot recreate the thread.
+            _event(db, doc_id, version, "delete", comment_id, _now())
+            return {"id": comment_id}
+
     def set_tag(self, doc_id, version, comment_id, tag):
         _doc(doc_id)
         _version(version)
-        if tag not in ("question", "edit", "discuss"):
+        if tag not in ("question", "edit", "discuss", "delete"):
             raise ValueError("invalid tag")
         with self._db(write=True) as db:
             _require_comment(db, doc_id, version, comment_id)
-            if db.execute("UPDATE comments SET tag=? WHERE id=? AND tag<>?",
-                          (tag, comment_id, tag)).rowcount:
+            item = _comments(db, doc_id, version, comment_id)[0]
+            if item["tag"] != tag:
+                if tag == "delete":
+                    if not item["anchor"]["exact"].strip():
+                        raise ValueError("deletion requires selected text")
+                    db.execute("INSERT INTO deletion_marks VALUES (?)", (comment_id,))
+                elif item["tag"] == "delete":
+                    if not item["body"] and not item["audio"]:
+                        raise ValueError("a comment requires text or audio")
+                    db.execute("DELETE FROM deletion_marks WHERE comment_id=?", (comment_id,))
+                db.execute("UPDATE comments SET tag=? WHERE id=?",
+                           ("edit" if tag == "delete" else tag, comment_id))
                 _event(db, doc_id, version, "tag", comment_id, _now())
             return {"tag": tag}
 
