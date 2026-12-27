@@ -316,7 +316,12 @@ async function test() {
     fs.mkdirSync(path.join(dir,'assets'));
     fs.writeFileSync(path.join(dir,'attachments','notes.txt'),'version two');
     fs.writeFileSync(path.join(dir,'assets','sample.png'),Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=','base64'));
-    fs.writeFileSync(path.join(dir,'new.html'),'<img src="assets/sample.png"><a href="attachments/notes.txt" download>Notes</a><h1>修订版</h1><script>parent.location="https://invalid.test"</script><img src="https://invalid.test/x" onerror="alert(1)">');
+    fs.writeFileSync(path.join(dir,'new.html'),`<img src="assets/sample.png"><a href="attachments/notes.txt" download>Notes</a>
+      <h1>修订版</h1><script>parent.location="https://invalid.test"</script>
+      <img src="https://invalid.test/x" onerror="alert(1)">
+      <p id="line">Before <math><msub><mi>x</mi><mn>1</mn></msub></math> after</p>
+      <div class="equation"><math display="block"><mrow>${'<mi>x</mi><mo>+</mo>'.repeat(32)}
+      <mfrac><mi>a</mi><mi>b</mi></mfrac></mrow></math><span class="eq-no">(1)</span></div>`);
     execFileSync(py,[...args,'publish','first-review',path.join(dir,'new.html'),'--title','修订版','--base','1']);
     await page.click('#reload');
     await page.locator('#version option[value="2"]').waitFor({state:'attached'});
@@ -332,9 +337,24 @@ async function test() {
     const fileDownload = await pendingDownload;
     assert.equal(fileDownload.suggestedFilename(),'notes.txt');
     assert.equal(fs.readFileSync(await fileDownload.path(),'utf8'),'version two');
+    const mathFrame = page.frames()[1];
+    assert(await frame.locator('msub').evaluate(el =>
+      el.namespaceURI === 'http://www.w3.org/1998/Math/MathML' &&
+      el.lastElementChild.getBoundingClientRect().top > el.firstElementChild.getBoundingClientRect().top));
+    await page.locator('iframe').evaluate(el => el.contentWindow.postMessage({type:'marks',items:[
+      {id:'new',anchor:{exact:'x1',blockId:'line'}},
+      {id:'old',anchor:{exact:'after',prefix:'Before  ',blockId:'line'}},
+      {id:'across',anchor:{exact:'Before  after',blockId:'line'}}
+    ]},'*'));
+    await mathFrame.waitForFunction(()=>CSS.highlights.get('saved')?.size===3);
+    assert.deepEqual(await mathFrame.evaluate(()=>[...CSS.highlights.get('saved')].map(String)),
+      ['x1','after','Before x1 after']);
+    await page.setViewportSize({width:390,height:844});
+    assert(await frame.locator('.math-block').evaluate(el =>
+      el.scrollWidth > el.clientWidth && document.documentElement.scrollWidth <= innerWidth &&
+      el.nextElementSibling.getBoundingClientRect().right <= innerWidth));
     await page.selectOption('#version','1');
     await para.waitFor();
-    await page.setViewportSize({width:390,height:844});
     await page.locator('#toast').waitFor({state:'hidden'});
     assert(!await page.locator('#filters').isVisible());
     await snap('mobile');
@@ -388,7 +408,7 @@ async function test() {
     await page.locator('#login').waitFor();
     assert.deepEqual(errors,[]);
     await answerTest(browser);
-    console.log('Browser PASS · languages / selection / voice / playback / thread / revisions / isolation / mobile / workspaces / lock / simulated AI answer');
+    console.log('Browser PASS · languages / selection / voice / playback / thread / revisions / MathML / isolation / mobile / workspaces / lock / simulated AI answer');
   } catch(e) {
     console.error(errors, page && await page.locator('body').innerText().catch(()=>''));
     throw e;

@@ -31,6 +31,7 @@ rh where
 
 ## 发布
 
+- 公式用原生 MathML，行内用 `<math>`，独立公式用 `<math display="block">`，不要依赖外部排版脚本。
 - 用户要求交付到 ReviewHub 时，在项目内维护 `reviews/<日期-主题>/index.html` 或使用用户指定的 HTML。保留稳定的段落 ID，图片优先作为独立附件上传，使用 `<img src="assets/图表.png" alt="图表说明">`，支持 PNG、JPEG、WebP。仅在需要单文件时内嵌 Base64。下载附件用 `<a href="attachments/example.zip" download>下载示例</a>`。两个目录均相对 HTML，使用实际文件名，不用符号链接。HTML 上限 10 MiB，资源单个 16 MiB、合计 100 MiB、最多 200 个。先核对所有引用，再用 rh publish 或 rh sync 发布，避免将二进制内容传入 MCP。阅读器不会执行原文脚本、外链资源、任意 CSS 或交互组件。原始 HTML 会完整存到服务器，先检查不应上传的内容。
 - 优先 `rh publish reviews/主题/index.html --title "标题"`。首次会生成稳定的文档 ID、保存版本与本地文件的关联。后续在同一项目对同一文件重复执行即可。只要小段内容时也可直接 `publish_document(workspace, doc_id, title, html, base_version)`。新文档基准为 0。已有远端文档先拉原文，核对后用 `--id 文档ID --base 已读版本` 更新。冲突时重新比对，再作决定。
 - 用户明确要求批量接入时先 `rh sync` 预览，只收录当前绑定项目的 `reviews/*/index.html`，核对范围后 `rh sync --apply`。仅收集 HTML 显式引用的资源。每次交付贴出服务返回的链接与版本。

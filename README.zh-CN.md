@@ -34,7 +34,7 @@ python3 -m reviewhub publish field-notes revised.html --title "田野笔记" --b
 
 刷新后可在阅读页切换版本。`--base 1` 表示基于第一版修订，若已有更新版本，发布会提示冲突。每版单独保留批注。
 
-支持单个 UTF-8 HTML 文件，最大 10 MiB。阅读器保存原文件，展示时保留标题、列表、表格、折叠区和内嵌 PNG、JPEG、WebP 图片，过滤脚本、自定义样式和外部资源。
+支持单个 UTF-8 HTML 文件，最大 10 MiB。阅读器保存原文件，展示时保留标题、列表、表格、折叠区、行内和独立显示的 MathML 公式，以及内嵌 PNG、JPEG、WebP 图片，过滤脚本、自定义样式和外部资源。
 
 发布图片时优先把 PNG、JPEG、WebP 放到 HTML 同级的 `assets/`。ZIP 等下载文件放在 `attachments/`。只收集显式引用的文件，文件名可用中英文、数字、空格、短横线、下划线、括号和点。禁止符号链接和上级路径。HTML 以外的文件单个最大 16 MiB，合计最大 100 MiB，最多 200 个。
 

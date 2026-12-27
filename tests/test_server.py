@@ -163,6 +163,40 @@ class ReaderTests(unittest.TestCase):
         self.assertIn('data-block-id="s1"', body)
         self.assertIn("default-src 'none'",body)
 
+    def test_mathml_inline_and_numbered_display(self):
+        body = frame('''<head><meta charset="utf-8"><math display="inline"><mi>x</mi></math>
+          <div class="equation" id="eq-1"><math display="block"><semantics><mrow>
+          <msub><mi mathvariant="normal">a</mi><mn>1</mn></msub><mo>=</mo>
+          <mfrac><mi>x</mi><msqrt><mi>y</mi></msqrt></mfrac><mspace width="0.167em"/>
+          <mo stretchy="true" minsize="120%">)</mo></mrow>
+          <annotation encoding="application/x-tex">duplicate</annotation>
+          </semantics></math><span class="eq-no">(1)</span></div>''')
+        self.assertIn('<math display="inline"><mi>x</mi></math>', body)
+        self.assertIn('<div data-block-id="eq-1" class="equation"><span class="math-block">'
+                      '<math display="block"><semantics><mrow>', body)
+        self.assertIn('<msub><mi mathvariant="normal">a</mi><mn>1</mn></msub>', body)
+        self.assertIn('<mfrac><mi>x</mi><msqrt><mi>y</mi></msqrt></mfrac>', body)
+        self.assertIn('<mspace width="0.167em"></mspace>', body)
+        self.assertIn('<mo stretchy="true" minsize="120%">)</mo>', body)
+        self.assertNotIn('duplicate', body)
+        self.assertIn('</math></span><span class="eq-no">(1)</span>', body)
+
+    def test_mathml_isolated_from_html(self):
+        body = frame('''<mi>outside</mi><math xmlns="BAD" display="BAD" onclick="BAD">
+          <semantics><mi href="BAD" xlink:href="BAD" style="BAD">&lt;x&gt;</mi>
+          <annotation-xml encoding="text/html"><div>BAD</div><math><mi>BAD</mi></math>
+          </annotation-xml></semantics><mtext><img src="BAD"><span>BAD</span></mtext>
+          <a href="/install/reviewhub-skill.zip" download>BAD</a>
+          <script>BAD</script><svg><title>BAD</title></svg>
+          <mspace width="999em"/><mo stretchy='true" onclick="BAD'>+</mo>
+          <mrow><mi>z</math><p>after</p>''', private=True).split("<body>")[1]
+        self.assertNotIn('<button', body)
+        self.assertNotIn('BAD', body)
+        self.assertNotIn('<mi>outside', body)
+        self.assertIn('<mi>&lt;x&gt;</mi>', body)
+        self.assertIn('<mspace></mspace><mo>+</mo>', body)
+        self.assertIn('<mrow><mi>z</mi></mrow></math><p>after</p>', body)
+
     def test_optional_head_close(self):
         self.assertIn("<p>content</p>", frame("<head><title>title</title><body><p>content</p>"))
         self.assertIn("<p>body", frame("<head><meta charset=utf-8><p>body"))

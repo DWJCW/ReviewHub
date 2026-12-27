@@ -19,6 +19,10 @@ section+section{margin-top:2.35em}
 section{scroll-margin-top:2rem}
 ::selection{background:#cfdbff}::highlight(quote){background:#ffeba9;color:#302920}
 small,figcaption,.figure-caption,.eq-caption{color:var(--muted);font-size:.86rem}
+.math-block{display:block;overflow-x:auto;padding:.4em 0}
+.math-block>math{width:max-content;min-width:100%}
+.equation:has(>.math-block){display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:.65em}
+.equation>.eq-no{white-space:nowrap}
 img{max-width:100%;height:auto}figure{margin:1.2em 0}
 blockquote,.callout,.eq-card{margin:1.35em 0;background:#f3f6ff;border-left:3px solid #8299e9;padding:15px 21px;font-size:.94rem}
 .callout-title,summary{font-weight:600;color:#354eb3}summary{cursor:pointer;list-style:none}summary::-webkit-details-marker{display:none}
