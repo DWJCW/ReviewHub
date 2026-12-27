@@ -2,7 +2,7 @@
 
 **Review HTML documents with your AI agent.** Highlight a sentence, leave a question or a voice note, and read the reply beside the passage. When the draft changes, the discussion stays with the version you reviewed.
 
-[简体中文](README.zh-CN.md) · [Private deployment](deploy/README.md) · [MIT license](LICENSE)
+[Chinese guide](README.zh-CN.md) | [Private deployment](deploy/README.md) | [MIT license](LICENSE)
 
 ![ReviewHub showing a highlighted sentence, a voice note and an agent reply beside the original draft](docs/English.png)
 
@@ -16,7 +16,7 @@ cd ReviewHub
 python3 -m reviewhub start
 ```
 
-The first launch seeds an empty library with sample documents and opens your browser. The interface follows your browser. Use the language menu to switch between **English**, **简体中文** and **Deutsch**. Your documents and comments keep their original language.
+The first launch seeds an empty library with sample documents and opens your browser. The interface follows your browser. Use the language menu to switch between **English**, **Simplified Chinese** and **German**. Your documents and comments keep their original language.
 
 1. Open a document and select a sentence.
 2. Choose **Question**, **Discuss**, or **Suggestion**.
@@ -36,7 +36,7 @@ printf '%s\n' '<h1>Field notes</h1><p>We counted birds at dawn.</p>' |
 python3 -m reviewhub list
 ```
 
-Refresh the library, open **Field notes**, and highlight “birds”. Leave a comment asking “Which species?” Then publish a revision.
+Refresh the library, open **Field notes**, and highlight "birds". Leave a comment asking "Which species?" Then publish a revision.
 
 ```sh
 printf '%s\n' '<h1>Field notes</h1><p>We counted six swifts at dawn.</p>' |
@@ -90,4 +90,4 @@ Use `python3 -m reviewhub --data DIR` before the subcommand to select a differen
 
 Run `python3 -m unittest discover -v` from the repository root. The optional browser test in `tests/browser.cjs` uses Playwright Core, Chromium, a temporary library, and a simulated microphone.
 
-[Contributing](CONTRIBUTING.md) · [Security model](SECURITY.md) · [Design references](docs/references.md)
+[Contributing](CONTRIBUTING.md) | [Security model](SECURITY.md) | [Design references](docs/references.md)
