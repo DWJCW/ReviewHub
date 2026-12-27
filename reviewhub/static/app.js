@@ -472,6 +472,7 @@ async function fetchLibrary() {
   connection(data.remote);
   catalog = data.documents;
   answersEnabled = data.answers === true;
+  voiceEnabled = data.voice_previews === true;
   managed = Array.isArray(data.workspaces) && data.workspaces.length > 0;
   const spaces = managed ? data.workspaces :
     [{id:'default',name:tr('defaultSpace'),doc_count:catalog.length,open_count:catalog.reduce((n,d)=>n+d.open_count,0)}];
@@ -745,6 +746,8 @@ async function load(id, version, code, selected = workspace) {
     const next = await api(path(id) + (version ? '?version=' + Number(version) : ''));
     const same = doc && !switching;
     doc = next;
+    voiceResults = {};
+    refreshVoice(doc);
     workspace = selected === null ? spaceFor(doc).id : workspaces.has(selected) ? selected : '';
     if (!same) {
       drafts.clear();
@@ -995,6 +998,60 @@ async function startAnswer(c) {
     updateAnswer(job);
   } finally { clearTimeout(timer); }
 }
+// Keep previews outside comments, replies, exports and AI answer payloads.
+let voiceEnabled = false, voiceResults = {}, voiceTimer, voiceRequest;
+function voicePreview(box, audio) {
+  const result = voiceResults[audio.id];
+  box.replaceChildren();
+  if (!result?.text) {
+    box.append(el('small',tr(result?.pending === false ? 'voiceUnavailable' : 'voicePending')));
+    return;
+  }
+  const play = box.parentElement.querySelector('.listen');
+  const secs = Math.round(result.seconds);
+  const time = Math.floor(secs/60) + ':' + String(secs%60).padStart(2,'0');
+  if (play) play.lastChild.textContent = tr('voiceDuration',{time});
+  const text = el('div',result.text,'voiceText');
+  const toggle = btn(tr('voiceMore'),null,() => {
+    const expanded = text.classList.toggle('expanded');
+    toggle.textContent = tr(expanded ? 'voiceLess' : 'voiceMore');
+    toggle.setAttribute('aria-expanded',String(expanded));
+  });
+  toggle.setAttribute('aria-expanded','false');
+  toggle.hidden = true;
+  box.append(el('small',tr('voiceLabel')),text,toggle);
+  const resize = new ResizeObserver(() => {
+    if (!text.isConnected) return resize.disconnect();
+    if (!text.classList.contains('expanded') && text.clientHeight)
+      toggle.hidden = text.scrollHeight <= text.clientHeight + 1;
+  });
+  resize.observe(text);
+}
+
+async function refreshVoice(current, attempt = 0) {
+  clearTimeout(voiceTimer);
+  voiceRequest?.abort();
+  if (!voiceEnabled || !current.comments.some(c => c.audio)) return;
+  const controller = voiceRequest = new AbortController();
+  let results = {};
+  try {
+    results = await api(path(current.id) + '/previews/' + current.version,null,{signal:controller.signal});
+  } catch { /* A preview outage must not interrupt playback or commenting. */ }
+  if (controller.signal.aborted || current !== doc) return;
+  let waiting = false;
+  for (const {audio} of current.comments) {
+    if (!audio || voiceResults[audio.id]?.text) continue;
+    const result = results[audio.id] || {pending:true};
+    if (result.pending && attempt < 90) { waiting = true; continue; }
+    voiceResults[audio.id] = result.pending ? {pending:false} : result;
+    const box = list.querySelector('[data-voice="' + CSS.escape(audio.id) + '"]');
+    if (box) voicePreview(box,audio);
+  }
+  if (waiting) voiceTimer = setTimeout(() => {
+    if (current === doc) refreshVoice(current,attempt+1);
+  },attempt < 8 ? 2000 : 5000);
+}
+
 function thread(c) {
   const item = el('article'), meta = el('div',null,'meta'), actions = el('div',null,'row');
   item.dataset.id = c.id;
@@ -1022,6 +1079,12 @@ function thread(c) {
     const play = btn(tr('listen',{size:Math.ceil(c.audio.size/1024)}),'play',() => playback(c.audio.id,play));
     play.className = 'listen';
     item.append(play);
+    if (voiceEnabled) {
+      const box = el('div',null,'voicePreview');
+      box.dataset.voice = c.audio.id;
+      item.append(box);
+      voicePreview(box,c.audio);
+    }
   }
   const replies = el('div',null,'replyList');
   replies.append(...c.replies.map(replyNode));
@@ -1110,6 +1173,7 @@ async function mutate(endpoint, payload, onSuccess) {
     const c = doc.comments.find(x => x.id === payload.comment_id);
     if (endpoint === 'comments') {
       if (!doc.comments.some(x => x.id === result.id)) doc.comments.push(result);
+      if (result.audio) refreshVoice(doc);
       filter = 'all';
     } else if (endpoint === 'replies') {
       if (!c.replies.some(x => x.id === result.id)) c.replies.push(result);

@@ -1,0 +1,17 @@
+[Unit]
+Description=ReviewHub local voice previews (Qwen3-ASR)
+[Service]
+Type=simple
+WorkingDirectory=%h/Documents/ReviewHub
+ExecStart=%h/.local/share/reviewhub-stt/.venv/bin/python -B -m reviewhub.stt
+Environment=HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 HF_HUB_DISABLE_TELEMETRY=1
+Environment=TOKENIZERS_PARALLELISM=false
+UMask=0077
+Nice=10
+Restart=on-failure
+RestartSec=30
+NoNewPrivileges=true
+RestrictAddressFamilies=AF_UNIX
+MemoryMax=12G
+[Install]
+WantedBy=default.target
