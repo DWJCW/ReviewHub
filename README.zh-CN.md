@@ -1,6 +1,6 @@
 # ReviewHub
 
-**和 AI 助手一起审阅 HTML 文档。** 划选一句原文，写下问题或留一段语音，回复会出现在原文旁。即使下一稿删掉了这句话，切回旧版仍能看到当时的讨论。
+**和 AI 助手一起审阅 PDF 和 HTML 文档。** 划选一句原文，写下问题或留一段语音，回复会出现在原文旁。即使下一稿删掉了这句话，切回旧版仍能看到当时的讨论。
 
 [English](README.md) · [私网部署](deploy/README.md) · [MIT 许可证](LICENSE)
 
@@ -34,7 +34,11 @@ python3 -m reviewhub publish field-notes revised.html --title "田野笔记" --b
 
 刷新后可在阅读页切换版本。`--base 1` 表示基于第一版修订，若已有更新版本，发布会提示冲突。每版单独保留批注。
 
-支持单个 UTF-8 HTML 文件，最大 4 MiB。阅读器保存原文件，展示时保留标题、列表、表格、折叠区和内嵌 PNG、JPEG、WebP 图片，过滤脚本、自定义样式和外部资源。[PDF 审阅进展见 #1](https://github.com/DWJCW/ReviewHub/issues/1)。
+支持单个 UTF-8 HTML 文件，最大 4 MiB。阅读器保存原文件，展示时保留标题、列表、表格、折叠区和内嵌 PNG、JPEG、WebP 图片，过滤脚本、自定义样式和外部资源。
+
+进入具体工作区，点击「上传 PDF」即可发布单个不超过 **200 MiB** 的 PDF。浏览器按需读取 1 MiB 分块。输入页码跳转，也可逐页翻阅、缩放、选中文字批注。点击批注引用可定位回原页。「上传新版」保留旧版和对应讨论。请选择未加密的 PDF。纯扫描页可阅读，但选文需要文字层。
+
+私网客户端更新后也可从已绑定项目运行 `rh publish 论文.pdf --id thesis`。PDF 原件由 `pull_review` 下载并校验，`get_document` 返回文件信息，HTML 字段只包含摘要。
 
 ## 接入 Agent
 
