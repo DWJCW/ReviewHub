@@ -16,6 +16,7 @@ from .store import Conflict
 ROOT = Path(__file__).parent / "static"
 STATIC = {"/": ("index.html", "text/html; charset=utf-8"),
           "/app.css": ("app.css", "text/css; charset=utf-8"),
+          "/i18n.js": ("i18n.js", "text/javascript; charset=utf-8"),
           "/app.js": ("app.js", "text/javascript; charset=utf-8")}
 CSP = (f"default-src 'none'; script-src 'self' '{SCRIPT_HASH}'; style-src 'self' '{STYLE_HASH}'; "
        "img-src data:; frame-src 'self'; connect-src 'self'; media-src blob:; "

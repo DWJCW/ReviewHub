@@ -1,14 +1,35 @@
 # ReviewHub
 
-**Review HTML documents with your AI agent.** Highlight a sentence, leave a question or a voice note, and read the reply beside the passage. When the draft changes, the discussion stays with the version you reviewed.
+**Publish a draft from your laptop. Leave a voice note on your phone. Let your agent reply beside the sentence you meant.**
 
-[简体中文](README.zh-CN.md) · [Private deployment](deploy/README.md) · [MIT license](LICENSE)
+ReviewHub is a self-hosted HTML reader for people who write with AI agents. One private library keeps each draft, the passages you highlighted and the conversations that followed.
 
-![ReviewHub showing a highlighted sentence, a voice note and an agent reply beside the original draft](docs/ReviewHub.png)
+[Try it locally](#try-it-locally) | [Connect your devices](#connect-your-devices-with-tailscale) | [Agent setup](#3-give-an-agent-access) | [Chinese guide](README.zh-CN.md) | [MIT license](LICENSE)
+
+- **One address across devices.** Sign in to Tailscale on your devices and bookmark one private HTTPS URL. Your writing computer can go offline while the library host stays up.
+- **Feedback in your own voice.** Highlight a passage and record a question. An audio-capable model can hear your emphasis and pauses directly. ReviewHub keeps the original recording.
+- **An inbox for your agent.** With the Model Context Protocol (MCP) and a companion Skill, your agent can find unanswered comments across drafts, pull the relevant files and post replies.
+- **A history you can revisit.** Organize documents by workspace. Publish a revision and the original discussion stays attached to the exact version you read.
+- **An answer without an edit.** Optionally ask Codex about one open question. Its reply goes into the discussion. You decide when to publish changes.
+
+![English ReviewHub reader with a highlighted sentence, an attached voice note and an agent reply in the margin](docs/English.png)
+
+## A review across three devices
+
+Imagine a draft that says "We counted birds at dawn."
+
+| Where you are | What you do | What follows |
+| --- | --- | --- |
+| At your writing desk | Ask your agent to publish the field notes in the Research workspace. | You get a private link to version 1. |
+| On your phone | Open the link, highlight "birds" and record "Which species, and how many?" | The quote, voice note and question stay together on v1. |
+| On another laptop | Ask the agent to check the Research inbox, listen to the note and verify the field log. | It can reply "Six swifts" on the original thread. |
+| Back on your phone | Refresh the discussion. After you approve a revision, switch to v2. | Read the revised sentence or return to v1 to see what prompted the change. |
+
+The Linux host stores the shared library. Each agent runs on its own computer and fetches the material it needs. Only files you publish enter the library. Reading and reviewing work without a model account.
 
 ## Try it locally
 
-The local reader needs only Python 3.12+ on macOS or Linux and a modern browser. You can annotate documents without a model account or a build step.
+On macOS or Linux, use Python 3.12+ and a modern browser. The local reader uses the Python standard library and needs no build step.
 
 ```sh
 git clone https://github.com/DWJCW/ReviewHub.git
@@ -16,78 +37,95 @@ cd ReviewHub
 python3 -m reviewhub start
 ```
 
-The first launch seeds an empty library with sample documents and opens your browser. The interface is in Chinese.
+The first launch opens a browser with two sample documents in an empty library. Select a sentence, choose **Question**, **Discuss** or **Suggestion**, then type or click **Record**. Press **Post**. Click the highlight to reopen the conversation.
 
-1. Open a document and select a sentence.
-2. Choose **提问** (question), **讨论** (discussion), or **修改建议** (suggested edit).
-3. Type a comment or choose **录音** to record one. Click **提交** to save it.
+The interface follows your browser language. Switch between **English**, **Simplified Chinese** and **German** at any time. Documents and comments keep their original language.
 
-Click the highlighted text to reopen the thread. On a phone, open **批注** at the bottom of the screen.
+Local mode is for one computer. Keep the terminal open and press Ctrl+C to stop. For a manual launch, run `python3 -m reviewhub serve --seed --port 0` and use the one-time link within ten minutes. This local library is separate from the private host described below.
 
-To open the browser yourself, run `python3 -m reviewhub serve --seed --port 0` instead. Keep the terminal open and use the full activation link it prints. The link works once and expires after 10 minutes. Press Ctrl+C to stop the server.
+## Connect your devices with Tailscale
 
-## Publish a draft
+### 1. Set up one library host
 
-In a second terminal, run these commands from the repository root. They create a short example directly from standard input.
+Choose a Linux machine that stays awake. Follow the [private deployment guide](deploy/README.md) to configure the dedicated Tailscale node and HTTPS service. On the host, print the private URL from the repository directory.
+
+```sh
+.venv/bin/python -m reviewhub device status --private
+```
+
+Use the exact HTTPS URL it prints. There is no need to forward a router port. Keep Funnel disabled and restrict tailnet access to your account.
+
+### 2. Read on a phone, tablet or laptop
+
+Install [Tailscale](https://tailscale.com/download) on each device and connect with the same owner account. Open the private URL in the system browser and bookmark it. The gateway checks your Tailscale identity on every request. There is no separate ReviewHub password or pairing code for this mode.
+
+Open a workspace, pick a document and tap **Comments**. Grant microphone access to record a note. Refresh on another device to see the saved thread. A phone needs only Tailscale and a browser.
+
+### 3. Give an agent access
+
+On each writing computer, connect to Tailscale and open **Connect agent** or append `/install` to the private URL. Copy the invitation into a trusted agent, or review and run the command yourself. The installer needs macOS or Linux, Python 3.11+ and curl. It registers a local stdio MCP server with detected Codex and agy clients and installs the Skill. Start a new agent session.
+
+> List my ReviewHub workspaces. Bind this project to Research, then preview the drafts I could publish. Wait for my approval before uploading.
+
+The same installation page provides updates. Installation alone uploads no project files. Every owner device can access the entire library. Workspaces organize documents within that account. Use `install --read-only` to hide remote write tools from one MCP process. The device retains its browser and CLI permissions. See the [security model](SECURITY.md).
+
+## Publish and revise
+
+### From a project on a connected computer
+
+Use the installed client from your project root. This example creates the Research workspace and previews the HTML files under `reviews/*/index.html`.
+
+```sh
+rh() { python3 -I "$HOME/.local/share/reviewhub-agent/reviewhub.pyz" "$@"; }
+rh doctor
+rh bind research --create "Research"
+rh sync
+```
+
+Check the preview before running `rh sync --apply`. For one file, use `rh publish draft.html --title "Field notes"`. Reuse the same file path to publish a revision. Each file is saved separately, so check remote versions after an interrupted upload.
+
+### In the local demo
+
+Run these commands from the checkout in a second terminal. Leave a question on the first draft before publishing the second.
 
 ```sh
 printf '%s\n' '<h1>Field notes</h1><p>We counted birds at dawn.</p>' |
   python3 -m reviewhub publish field-notes - --title "Field notes"
-python3 -m reviewhub list
-```
 
-Refresh the library, open **Field notes**, and highlight “birds”. Leave a comment asking “Which species?” Then publish a revision.
-
-```sh
 printf '%s\n' '<h1>Field notes</h1><p>We counted six swifts at dawn.</p>' |
   python3 -m reviewhub publish field-notes - --title "Field notes" --base 1
 ```
 
-Refresh the reader and switch between v1 and v2. The question belongs to v1. The `--base` value tells ReviewHub which revision you edited, so a stale draft cannot overwrite newer work.
+The base version protects newer work from stale edits. Upload a self-contained UTF-8 HTML file up to 4 MiB. ReviewHub stores the source and shows a restricted reading copy with headings, lists, tables, collapsible sections and embedded PNG, JPEG or WebP images. Author scripts, custom styles and external resources are excluded from the reader. [PDF annotations are planned](https://github.com/DWJCW/ReviewHub/issues/1).
 
-You can replace `-` with a path to a UTF-8 HTML file up to 4 MiB. ReviewHub saves the source and renders a restricted reading copy. Use headings, tables, lists, collapsible sections, and embedded PNG, JPEG, or WebP images. The reader strips author scripts, custom styles, and external resources. [PDF support is planned in issue #1](https://github.com/DWJCW/ReviewHub/issues/1).
+## Work through feedback
 
-## Connect an agent
+| Goal | Workspace MCP tools |
+| --- | --- |
+| Find open discussions, including older revisions | `list_workspaces`, `list_documents`, `inbox` |
+| Read passages, pull original source, comments and audio | `get_document`, `list_comments`, `pull_review`, `fetch_audio` |
+| Organize drafts and respond | `create_workspace`, `move_document`, `reply_comment`, `publish_document` |
 
-| Scope | How to connect | What the agent can do |
-| --- | --- | --- |
-| One local document | Configure your MCP client to launch `python3 -m reviewhub mcp field-notes` from the repository root. | Read versions and comments and append replies. Add `--allow-publish` to permit revisions. Audio appears as metadata. |
-| A private library | Set up [private access with Tailscale](deploy/README.md), then open `/install` on your own ReviewHub host for the Skill and workspace MCP client. | Browse workspaces, find open threads across versions, fetch original recordings, reply, and publish. Choose `install --read-only` to omit remote write tools. |
+For a local demo with one document, launch `python3 -m reviewhub mcp field-notes` from your MCP client in the checkout. This smaller server can read versions and comments and post replies. Add `--allow-publish` for revisions. It returns audio metadata.
 
-Try this request with the workspace agent.
+### Voice notes and optional AI answers
 
-> List open questions across my workspaces. Quote each passage and tell me which version it came from. Draft replies here for my review. Leave the document and discussion unchanged.
+ReviewHub keeps the original recording up to 8 MiB without automatic transcription. Use an audio-capable client and model. WAV and MP3 can be sent directly. Trusted WebM, Ogg and MP4 recordings may need local FFmpeg conversion to WAV.
 
-Workspaces organize projects within one owner's library. Moving a document carries its versions and comments with it. Devices authorized for that owner can access the whole library. Use the private deployment for phone access and keep the local server on loopback.
+On an [opted-in private host](deploy/README.md#optional-question-answers), click **Ask AI** on an open question. The host runs Codex and sends the question, any attached audio, selected text, a document excerpt and recent replies to the model provider. Review the first confirmation for each thread. Follow-ups in that thread can be sent with one click. Answers are appended to the conversation.
 
-### Ask about one comment
-
-For a local library, copy an open comment's ID from its thread. Replace `COMMENT_ID` below. **This command sends the selected comment to a model** through your signed-in `codex` client. You can substitute `agy` if you use that client.
+For one question in the local demo, replace `COMMENT_ID` with the ID copied from the thread. This command sends the selection, title, comment and any audio to your signed-in model client and prints a draft. Add `--post` to append it, or use `agy` in place of `codex`.
 
 ```sh
 python3 -m reviewhub ask field-notes 1 COMMENT_ID codex --send
 ```
 
-ReviewHub sends the title, version, tag, selected text, comment, and any attached audio. Confirm you have permission to share them. The reply prints in your terminal. Adding `--post` appends it to the thread immediately.
+Share only material you are authorized to send. Provider charges may apply.
 
-ReviewHub stores the original recording (up to 8 MiB) without automatic transcription. WAV and MP3 can go directly to an audio-capable model. For trusted WebM, Ogg, or MP4 recordings, add `--convert` to create a WAV copy with local FFmpeg. The original stays intact.
+## Backups and development
 
-## Keep a backup
+- Use `rh archive research --history` for a local project copy including original recordings.
+- On the host, run `python3 -m reviewhub backup "$HOME/reviewhub-backup.sqlite3"` with a new destination for a full database backup. Browser JSON export contains one revision's comments and attachment metadata. Protect your database, backups and client cache.
+- Run `python3 -m unittest discover -v` to test the project. See [Contributing](CONTRIBUTING.md) for browser tests and the pull request workflow.
 
-The browser's JSON export covers one revision's comments and audio metadata. To preserve the complete SQLite library, including original HTML and recordings, choose a new file in a private directory.
-
-```sh
-python3 -m reviewhub backup "$HOME/reviewhub-backup.sqlite3"
-```
-
-Use `python3 -m reviewhub --data DIR` before the subcommand to select a different library. The directory must belong to you and have mode `0700`. Protect backups and any files cached by your agent client.
-
-## Development
-
-Run `python3 -m unittest discover -v` from the repository root. The optional browser test in `tests/browser.cjs` uses Playwright Core, Chromium, a temporary library, and a simulated microphone.
-
-[Contributing](CONTRIBUTING.md) · [Security model](SECURITY.md) · [Design references](docs/references.md)
-
-### Optional answers in the reader
-
-On a [configured private host](deploy/README.md#optional-question-answers), choose **AI 回答** on an open question. The host runs Codex to answer with the highlighted passage, nearby text, recent replies and any voice note. The answer appears in that thread. Document edits still require a separate publication. Model processing is external and off by default.
+[Security policy](SECURITY.md) | [Design references](docs/references.md) | [Roadmap](https://github.com/DWJCW/ReviewHub/issues)

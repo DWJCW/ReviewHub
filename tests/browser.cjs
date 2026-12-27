@@ -7,21 +7,21 @@ const { createInterface } = require('node:readline');
 const py = process.env.PYTHON || 'python3';
 // Fully intercepted HTTPS origin. This test never contacts a model or a deployed site.
 async function answerTest(browser) {
-  const page = await browser.newPage({viewport:{width:390,height:844}});
+  const page = await browser.newPage({locale:'de-AT',viewport:{width:390,height:844}});
   page.setDefaultTimeout(8000);
   const errors = [], requests = [], polls = [];
   page.on('pageerror',err => errors.push(err.message));
   const now = new Date().toISOString();
   const info = {id:'sample',title:'测试问题',version:1,workspace:'research',open_count:3,updated_at:now};
   const question = {id:'q1',body:'如何核对？',status:'open',tag:'question',replies:[],created_at:now};
-  const comments = [question,{...question,id:'q2',tag:'edit'},{...question,id:'q3',status:'resolved'},
+  const comments = [question,{...question,id:'q2',tag:'edit',body:'文档库'},{...question,id:'q3',status:'resolved'},
     {...question,id:'q4',replies:[{id:'r1',author:'agent',body:'已回答',created_at:now}]}];
   const job = n => String(n).padStart(32,'0');
   await page.route('**/*', async route => {
     const request = route.request(), url = new URL(request.url());
     const send = (json,status=200) => route.fulfill({json,status});
     const p = url.pathname;
-    if (['/','/app.js','/app.css'].includes(p))
+    if (['/','/app.js','/i18n.js','/app.css'].includes(p))
       return route.fulfill({path:path.join(__dirname,'..','reviewhub','static',p==='/'?'index.html':p.slice(1))});
     if (p==='/api/docs') return send({documents:[info],remote:true,answers:true,workspaces:[{id:'research',name:'测试',doc_count:1,open_count:3}]});
     if (p==='/api/docs/sample') {
@@ -52,6 +52,21 @@ async function answerTest(browser) {
     await page.click('#toggle');
     const ask = page.locator('.aiAnswer');
     await ask.waitFor();
+    assert.equal(await page.inputValue('#language'),'de');
+    assert.equal(await ask.innerText(),'KI fragen');
+    assert.equal(await page.locator('article[data-id=q2] p').innerText(),'文档库');
+    for (const lang of ['en','zh-CN','de']) {
+      await page.selectOption('#language',lang);
+      for (const width of [320,360,390]) {
+        await page.setViewportSize({width,height:844});
+        assert(await page.isVisible('#connection'));
+        assert(await page.locator('header').evaluate(h=>h.scrollWidth<=h.clientWidth),lang+' header at '+width);
+      }
+    }
+    await ask.click();
+    assert.match(await page.locator('#answerDetails').innerText(),/OpenAI-Modell/);
+    await page.click('#cancelAnswer');
+    await page.selectOption('#language','zh-CN');
     assert.equal(await ask.count(),1);
     await ask.click();
     assert.match(await page.locator('#answerDetails').innerText(),/OpenAI/);
@@ -139,6 +154,10 @@ async function workspaceTest(page, snap) {
   const version = await page.locator('.docRow .latest').boundingBox();
   assert(version.y >= move.y + move.height, 'Version should sit below the Move action');
   await snap('mobile-workspaces');
+  await page.selectOption('#language','de');
+  assert.equal(await page.locator('#libraryTitle').innerText(),'论文精读');
+  await snap('mobile-workspaces-de');
+  await page.selectOption('#language','zh-CN');
   await choose('');
   assert.equal(await page.locator('.docRow').count(),2);
   assert(await page.evaluate(()=>document.querySelector('#library').scrollWidth<=innerWidth));
@@ -174,7 +193,14 @@ async function test() {
     assert(url);
     browser = await chromium.launch({executablePath:process.env.CHROME,
       args:['--use-fake-device-for-media-stream','--use-fake-ui-for-media-stream']});
-    page = await browser.newPage({viewport:{width:1360,height:860}});
+    for (const [locale,lang] of [['zh-TW','zh-CN'],['fr-FR','en']]) {
+      const login = await browser.newPage({locale,viewport:{width:360,height:760}});
+      await login.goto(new URL('/',url).href);
+      await login.locator('#login').waitFor({timeout:5000});
+      assert.equal(await login.inputValue('#language'),lang);
+      await login.close();
+    }
+    page = await browser.newPage({locale:'en-US',viewport:{width:1360,height:860}});
     page.setDefaultTimeout(6000);
     page.on('pageerror', e=>errors.push(e.message));
     page.on('console', m=>{ if(m.type()==='error' && !(m.text().includes('401') && m.location().url.endsWith('/api/docs'))) errors.push(m.text()); });
@@ -183,6 +209,19 @@ async function test() {
     const snap = async name => { if(process.env.SHOTS) await page.screenshot({path:path.join(process.env.SHOTS,name+'.png')}); };
     await page.locator('#library').waitFor();
     assert.equal(await page.locator('#documents .docRow').count(),2);
+    assert.equal(await page.locator('#libraryTitle').textContent(),'Library');
+    await snap('library-en');
+    await page.selectOption('#language','de');
+    assert.equal(await page.locator('#libraryTitle').textContent(),'Bibliothek');
+    assert.equal(await page.locator('#search').getAttribute('aria-label'),'Titel oder ID suchen');
+    await page.reload();
+    await page.locator('#library').waitFor();
+    assert.equal(await page.inputValue('#language'),'de');
+    assert.equal(await page.evaluate(()=>document.documentElement.lang),'de');
+    await snap('library-de');
+    await page.selectOption('#language','zh-CN');
+    assert.equal(await page.evaluate(()=>localStorage.getItem('reviewhub-language')),'zh-CN');
+    assert.equal(await page.locator('#libraryTitle').textContent(),'文档库');
     await snap('library');
     await page.fill('#search','自己的服务器');
     assert.equal(await page.locator('#documents .docRow').count(),1);
@@ -220,6 +259,12 @@ async function test() {
     await page.fill('#body','第一版的批注怎样保留？');
     await page.click('#record');
     await page.waitForSelector('#record.active');
+    const selected = await page.locator('#quote').textContent();
+    await page.selectOption('#language','de');
+    assert(await page.locator('#record.active').isVisible());
+    assert.equal(await page.inputValue('#body'),'第一版的批注怎样保留？');
+    assert.equal(await page.locator('#quote').textContent(),selected);
+    await page.selectOption('#language','zh-CN');
     await page.waitForTimeout(1250);
     await page.locator('#meter').waitFor();
     await snap('record');
@@ -240,6 +285,9 @@ async function test() {
     await page.waitForFunction(()=>document.querySelector('#threads audio')?.readyState>=1);
     await page.getByRole('button',{name:'回复',exact:true}).click();
     await page.getByLabel('回复内容').fill('回到顶部的 v1 即可。');
+    await page.selectOption('#language','en');
+    assert.equal(await page.getByLabel('Reply text').inputValue(),'回到顶部的 v1 即可。');
+    await page.selectOption('#language','zh-CN');
     await page.getByRole('button',{name:'发送回复'}).click();
     await page.locator('.reply').waitFor();
     await page.getByRole('button',{name:'解决',exact:true}).click();
@@ -276,6 +324,15 @@ async function test() {
     await page.click('#toggle');
     await page.locator('.reply').waitFor();
     await snap('mobile-thread');
+    for (const lang of ['de','en','zh-CN']) {
+      await page.selectOption('#language',lang);
+      assert.equal(await page.locator('.reply p').innerText(),'回到顶部的 v1 即可。');
+      assert(await page.evaluate(()=>['header','#composer','#threads'].every(s=>{
+        const node=document.querySelector(s);
+        return node.scrollWidth<=node.clientWidth+1;
+      })), 'Horizontal overflow in '+lang);
+      await snap('mobile-thread-'+lang);
+    }
     assert(await page.evaluate(()=>document.body.scrollWidth<=innerWidth));
     await page.click('#home');
     await page.locator('#library').waitFor();
@@ -291,7 +348,7 @@ async function test() {
     await page.locator('#login').waitFor();
     assert.deepEqual(errors,[]);
     await answerTest(browser);
-    console.log('Browser PASS · selection / voice / playback / thread / revisions / isolation / mobile / workspaces / lock / simulated AI answer');
+    console.log('Browser PASS · languages / selection / voice / playback / thread / revisions / isolation / mobile / workspaces / lock / simulated AI answer');
   } catch(e) {
     console.error(errors, page && await page.locator('body').innerText().catch(()=>''));
     throw e;

@@ -372,3 +372,76 @@ article .row:has(.aiAnswer) button{gap:4px;padding-inline:6px}
   article .row:has(.aiAnswer) button{padding-inline:5px}
   article .row:has(.aiAnswer) .copyId svg{display:none}
 }
+
+/* The native picker stays accessible even in a narrow reader toolbar. */
+.languagePicker{position:relative;display:inline-flex;gap:5px;align-items:center;justify-content:center;flex:none;height:36px;padding-inline:8px;border-radius:8px;color:#4b5c79;font:600 12px/1.2 -apple-system,BlinkMacSystemFont,sans-serif}
+.languagePicker svg{width:16px;height:16px}
+.languagePicker:hover{background:#eaeef7}
+.languagePicker:focus-within{outline:2px solid #7994ee;outline-offset:1px}
+.languagePicker select{position:absolute;inset:0;width:100%;height:100%;opacity:0;cursor:pointer;padding:0;font-size:16px}
+#actions[hidden]+.languagePicker{margin-left:auto}
+:lang(de) #libraryCount,:lang(en) #libraryCount{text-wrap:balance}
+:is(html[lang=de],html[lang=en]) article .row{flex-wrap:wrap;gap:3px}
+:is(html[lang=de],html[lang=en]) article .row button{padding-inline:5px;gap:4px}
+:is(html[lang=de],html[lang=en]) .docLabels span{line-height:1.35;overflow-wrap:anywhere}
+:is(html[lang=de],html[lang=en]) #toggle{font-size:16px}
+:is(html[lang=de],html[lang=en]) #compose{white-space:normal;line-height:1.35}
+:is(html[lang=de],html[lang=en]) .docRow time{line-height:1.5;white-space:normal;overflow-wrap:anywhere}
+:is(html[lang=de],html[lang=en]) #attach span{display:none}
+:is(html[lang=de],html[lang=en]) .tags button{padding-inline:7px;font-size:12px}
+:is(html[lang=de],html[lang=en]) #filters{gap:18px}
+html[lang=de] article .row:has(.aiAnswer) button:not(.aiAnswer) svg{display:none}
+html[lang=de] .workspaceItem{gap:7px}
+html[lang=de] .libraryTools{gap:9px}
+html[lang=de] #moveTarget{font-size:14px}
+@media(min-width:701px){
+  :is(html[lang=de],html[lang=en]) .docTable:has(.moveDoc) :is(.docLabels,.docRow){grid-template-columns:minmax(0,1fr) 63px 100px 128px 102px}
+  :is(html[lang=de],html[lang=en]) .docRow time{white-space:normal}
+}
+@media(max-width:1120px){
+  :is(html[lang=de],html[lang=en]) #export span,:is(html[lang=de],html[lang=en]) #tocBtn span{display:none}
+  :is(html[lang=de],html[lang=en]) #sortLabel{display:none}
+}
+@media(max-width:850px){
+  .languagePicker{padding:4px;min-width:32px}
+  .languagePicker svg{display:none}
+  :is(html[lang=de],html[lang=en]) .libraryTools{flex-wrap:wrap}
+  :is(html[lang=de],html[lang=en]) #pendingFilter{font-size:12px;gap:5px;padding-inline:8px}
+  :is(html[lang=de],html[lang=en]) #pendingFilter svg{display:none}
+  :is(html[lang=de],html[lang=en]) .moveDoc{font-size:12px;gap:4px}
+  html[lang=de] .moveDoc svg{display:none}
+}
+@media(max-width:700px){
+  :is(html[lang=de],html[lang=en]) .docEntry:has(.moveDoc) .docName{padding-right:75px}
+  :is(html[lang=de],html[lang=en]) .docRow{grid-template-columns:auto auto minmax(0,1fr) 14px}
+  :is(html[lang=de],html[lang=en]) .docRow time{font-size:11px}
+  :is(html[lang=de],html[lang=en]) .libraryHead .libraryArt{width:68px}
+  :is(html[lang=de],html[lang=en]) #libraryTitle{font-size:24px}
+  :is(html[lang=de],html[lang=en]) .tags button{padding-inline:6px}
+}
+@media(max-width:480px){
+  .private.remote{font-size:11px}
+  :is(html[lang=de],html[lang=en]) #home svg{display:none}
+  :is(html[lang=de],html[lang=en]) .private.remote{max-width:55px;white-space:normal;line-height:1.15;text-align:center}
+  :is(html[lang=de],html[lang=en]) #connectionInfo{color:#187558}
+  html[lang=de] #home{font-size:12px}
+  :is(html[lang=de],html[lang=en]) #search::placeholder{font-size:12px}
+  :is(html[lang=de],html[lang=en]) #compose{max-width:43%}
+  :is(html[lang=de],html[lang=en]) .workspaceItem{font-size:13px}
+}
+@media(max-width:380px){
+  :is(html[lang=de],html[lang=en]) .tags svg,:is(html[lang=de],html[lang=en]) #toggle svg{display:none}
+  :is(html[lang=de],html[lang=en]) .brand b{font-size:16px}
+  :is(html[lang=de],html[lang=en]) #workspaceNav{gap:3px}
+  :is(html[lang=de],html[lang=en]) #workspaceToggle{padding-inline:5px;font-size:12px}
+  :is(html[lang=de],html[lang=en]) #installAgent{font-size:12px}
+  #workspaceToggle svg:first-child{display:none}
+  header{gap:2px;padding-inline:5px}
+  nav button{padding-inline:5px}
+  .languagePicker{min-width:28px}
+  .private.remote i{display:none}
+}
+@media(max-width:365px){
+  body.reading:has(.private.remote) #home{font-size:0;gap:0}
+  body.reading:has(.private.remote) #home svg{display:block}
+}
