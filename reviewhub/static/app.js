@@ -165,12 +165,97 @@ function pickQuote(value) {
   $('#scope').textContent = value.exact ? tr('selection') : tr('whole');
   $('#compose span').textContent = value.exact ? tr('commentSelection') : tr('write');
 }
+const selectionTools = $('#selectionTools');
+const tagIcons = {question:'question',discuss:'note',edit:'pen',delete:'strike'};
+let pendingSelection, deletionReceipt;
+function dismissSelection() {
+  selectionTools.hidden = true;
+  pendingSelection = null;
+}
+function offerSelection(value, rect) {
+  dismissSelection();
+  if (busy || !value || !rect) return;
+  const {left,top,bottom,width} = rect;
+  if (![left,top,bottom,width].every(Number.isFinite)) return;
+  const bounds = (doc.pdf ? $('.pdfScroll') : frame).getBoundingClientRect();
+  const x = left + width/2 + (doc.pdf ? 0 : bounds.left);
+  const y = doc.pdf ? 0 : bounds.top;
+  if (bottom+y < bounds.top || top+y > bounds.bottom) return;
+  showOutline(false);
+  pendingSelection = value;
+  selectionTools.hidden = false;
+  const w = selectionTools.offsetWidth, h = selectionTools.offsetHeight;
+  const above = top+y-h-8;
+  selectionTools.style.left = Math.max(8,Math.min(innerWidth-w-8,x-w/2))+'px';
+  selectionTools.style.top = Math.max(bounds.top,Math.min(bounds.bottom-h-4,
+    above >= bounds.top ? above : bottom+y+8))+'px';
+}
+function chooseAction(action) {
+  const value = pendingSelection;
+  if (!value || busy) return;
+  dismissSelection();
+  if (doc.pdf) getSelection()?.removeAllRanges();
+  else frame.contentWindow.postMessage({type:'clear'},'*');
+  if (action === 'delete') {
+    // A quick deletion must never submit or clear an unrelated draft.
+    const fingerprint = JSON.stringify([doc.id,doc.version,value]);
+    if (deletionReceipt?.fingerprint !== fingerprint)
+      deletionReceipt = {fingerprint,id:uuid()};
+    return mutate('comments',{anchor:value,tag:action,body:'',request_id:deletionReceipt.id},
+      () => { deletionReceipt = null; });
+  }
+  pickQuote(value);
+  pressed('tag',tag=action);
+  $('main').classList.remove('focus');
+  $('#panelBtn').setAttribute('aria-pressed','false');
+  drawer(true);
+  body.focus();
+}
+function labelTools() {
+  selectionTools.replaceChildren(...Object.entries(tagIcons).map(([action,glyph]) => {
+    const button = btn(tr(action),glyph,()=>chooseAction(action));
+    button.dataset.action = action;
+    return button;
+  }));
+}
+labelTools();
+selectionTools.onmousedown = e => e.preventDefault();
+document.addEventListener('pointerdown',e => {
+  if (!selectionTools.contains(e.target)) dismissSelection();
+});
+document.addEventListener('keydown',e => { if (e.key==='Escape') dismissSelection(); });
+window.addEventListener('resize',dismissSelection);
 const toc = $('#chapters');
 function showOutline(show) {
   toc.hidden = !show;
   $('#tocBtn').setAttribute('aria-expanded', String(show));
 }
-$('#tocBtn').onclick = () => showOutline(toc.hidden);
+$('#tocBtn').onclick = () => {
+  showOutline(toc.hidden);
+  if (!toc.hidden && pdfReader) pdfBookmarks(pdfReader);
+};
+async function pdfBookmarks(reader) {
+  const content = el('div',tr('pdfLoad'),'bookmarkInfo');
+  toc.replaceChildren(articleWorkspace(),content);
+  try {
+    const entries = await reader.bookmarks();
+    if (!content.isConnected || !entries.length) {
+      content.textContent = tr('noBookmarks');
+      return;
+    }
+    const buttons = entries.map(({title,depth,dest}) => {
+      const button = btn(title,null,()=>{
+        showOutline(false);
+        drawer(false);
+        reader.goTo(dest);
+      });
+      button.style.paddingLeft = 11+Math.min(depth,6)*14+'px';
+      button.disabled = !dest;
+      return button;
+    });
+    content.replaceWith(...buttons);
+  } catch { content.textContent = tr('bookmarkError'); }
+}
 document.addEventListener('click', e => { if(!$('#outline').contains(e.target)) showOutline(false); });
 document.addEventListener('keydown', e => { if(e.key === 'Escape') showOutline(false); });
 $('#fontBtn').onclick = function () {
@@ -191,7 +276,7 @@ function jump(value, item) {
   frame.contentWindow.postMessage({type:'focus',anchor:value}, '*');
 }
 window.addEventListener('message', e => {
-  if (!doc || e.source !== frame.contentWindow || e.origin !== 'null') return;
+  if (!doc || doc.pdf || e.source !== frame.contentWindow || e.origin !== 'null') return;
   if (direct && e.data?.type === 'skillDownload') {
     const link = document.createElement('a');
     link.href = '/install/reviewhub-skill.zip';
@@ -237,6 +322,7 @@ window.addEventListener('message', e => {
     return;
   }
   if (e.data?.type === 'unmatched') return toast(tr('unmatched'));
+  if (e.data?.type === 'dismissSelection') return dismissSelection();
   if (e.data?.type !== 'selection' || busy) return;
   const source = e.data.anchor;
   if (typeof source?.exact !== 'string' || !source.exact.trim()) return;
@@ -246,9 +332,7 @@ window.addEventListener('message', e => {
     if (typeof s !== 'string' || s.length > max || s.includes('\0')) return;
     value[field] = s;
   }
-  pickQuote(value);
-  $('main').classList.remove('focus');
-  $('#panelBtn').setAttribute('aria-pressed','false');
+  offerSelection(value,e.data.rect);
 });
 $('#quote').onclick = () => jump(anchor);
 $('#clear').onclick = () => pickQuote({});
@@ -274,6 +358,7 @@ if (!direct) $('#logout').onclick = async () => {
 };
 function lock(state) {
   busy = state;
+  if (state) dismissSelection();
   for (const selector of ['header','main','#library','#auth','#networkIssue']) $(selector).inert = state;
 }
 function pickers() {
@@ -502,6 +587,9 @@ async function loadImages(article, target) {
 
 // A newly mounted iframe avoids adding a hidden history entry for each revision.
 function mountFrame(html) {
+  showOutline(false);
+  toc.replaceChildren();
+  deletionReceipt = null;
   pdfReader?.close();
   pdfReader = null;
   $('#pdfView').hidden = true;
@@ -586,16 +674,12 @@ async function load(id, version, code, selected = workspace) {
     }
     view('main');
     if (doc.pdf) {
-      frame.hidden = $('#outline').hidden = $('#fontBtn').hidden = true;
+      frame.hidden = $('#fontBtn').hidden = true;
       $('#pdfView').hidden = false;
       if (!same) {
         const {reader} = await import('/pdf.js');
-        pdfReader = reader($('#pdfView'), doc, api, value => {
-          if (busy) return;
-          pickQuote(value);
-          $('main').classList.remove('focus');
-          $('#panelBtn').setAttribute('aria-pressed','false');
-        }, () => uploadPdf(doc.workspace,doc), toast);
+        pdfReader = reader($('#pdfView'), doc, api, offerSelection,
+          () => uploadPdf(doc.workspace,doc), toast);
       }
     }
     pickers();
@@ -832,18 +916,20 @@ function thread(c) {
   item.dataset.id = c.id;
   const badge = el('span', tr(c.tag), 'badge'), closed = c.status === 'resolved';
   badge.dataset.tag = c.tag;
-  badge.prepend(icon({question:'question',discuss:'note',edit:'pen'}[c.tag]));
+  badge.prepend(icon(tagIcons[c.tag]));
   const picker = el('select');
   picker.setAttribute('aria-label',tr('changeTag'));
   picker.title = tr('changeTag');
-  for (const value of ['question','discuss','edit'])
+  for (const value of Object.keys(tagIcons)) {
+    if (value === 'delete' && !c.anchor?.exact.trim()) continue;
     picker.add(new Option(tr(value),value,false,value === c.tag));
+  }
   picker.onchange = () => {
     const value = picker.value;
     picker.value = c.tag;
     if (value !== c.tag) mutate('tag',{comment_id:c.id,tag:value});
   };
-  badge.append(' ▾',picker);
+  if (c.body || c.audio) badge.append(' ▾',picker);
   meta.append(badge,el('small',closed ? '✓ ' + tr('resolved') : tr('open')),date(c.created_at));
   item.append(meta);
   if (c.anchor?.exact) item.append(btn(c.anchor.exact,null,() => jump(c.anchor,item),'quote'));
@@ -859,7 +945,19 @@ function thread(c) {
   const copy = btn('ID','copy',() => copyId(c.id),'copyId');
   copy.title = tr('copyId');
   copy.setAttribute('aria-label',copy.title);
-  actions.append(copy,el('span',null,'answerSlot'),btn(tr('reply'),'reply',() => {
+  const remove = btn('','trash',() => {
+    const warnings = [tr('confirmDelete')];
+    if (c.replies.length) warnings.push(tr('deleteReplies',{n:c.replies.length}));
+    if (c.audio) warnings.push(tr('deleteRecording'));
+    if (!confirm(warnings.join('\n'))) return;
+    mutate('delete',{comment_id:c.id,expected_last_reply:c.replies.at(-1)?.id ?? null},()=>{
+      drafts.delete(c.id);
+      answerJobs.delete(answerKey(doc,c));
+    });
+  },'deleteComment');
+  remove.title = tr('deleteComment');
+  remove.setAttribute('aria-label',remove.title);
+  actions.append(copy,remove,el('span',null,'answerSlot'),btn(tr('reply'),'reply',() => {
     if (!drafts.has(c.id)) {
       const draft = {body:''};
       drafts.set(c.id,draft);
@@ -878,8 +976,11 @@ function thread(c) {
 }
 function markQuotes(){
   if(!doc) return;
-  const items=doc.comments.filter(c=>c.anchor?.exact).slice(-200).reverse().map(({id,anchor})=>({id,anchor}));
-  if (doc.pdf) return pdfReader?.mark(doc.comments);
+  const items=doc.comments.filter(c=>c.anchor?.exact && !(c.tag==='delete' && c.status==='resolved'))
+    .map(({id,anchor,tag})=>({id,anchor,strike:tag==='delete'}));
+  if (doc.pdf) return pdfReader?.mark(items);
+  items.splice(0,Math.max(0,items.length-200));
+  items.reverse();
   frame.contentWindow.postMessage({type:'marks',items},'*');
 }
 function render(top = false, relabel = false) {
@@ -928,12 +1029,14 @@ async function mutate(endpoint, payload, onSuccess) {
       filter = 'all';
     } else if (endpoint === 'replies') {
       if (!c.replies.some(x => x.id === result.id)) c.replies.push(result);
-    } else if (endpoint === 'tag') c.tag = result.tag;
+    } else if (endpoint === 'delete') doc.comments = doc.comments.filter(x=>x.id!==result.id);
+    else if (endpoint === 'tag') c.tag = result.tag;
     else c.status = payload.status;
     render(endpoint === 'comments');
-    toast({comments:tr('posted'),replies:tr('replied'),tag:tr('tagUpdated'),status:tr('statusUpdated')}[endpoint]);
+    toast({delete:tr('deleted'),comments:tr('posted'),replies:tr('replied'),tag:tr('tagUpdated'),status:tr('statusUpdated')}[endpoint]);
   } catch (err) {
     if (err instanceof LoginRequired) return;
+    if (payload.tag === 'delete' && endpoint === 'comments') return toast(err.message);
     const message = err instanceof GatewayError && ['comments','replies'].includes(endpoint) ?
       tr('draftSaved',{reason:err.message}) : err.message;
     if (endpoint === 'comments') $('#composerError').textContent = message;
@@ -1121,6 +1224,8 @@ panel.addEventListener('keydown',e => {
   if (e.key === 'Escape') drawer(false);
 });
 document.addEventListener('reviewhub-language', () => {
+  dismissSelection();
+  labelTools();
   updated = formatUpdated();
   if (!$('.private').hidden) connection($('.private').classList.contains('remote'));
   if (!managed && workspaces.has('default')) workspaces.get('default').name = tr('defaultSpace');
@@ -1135,7 +1240,8 @@ document.addEventListener('reviewhub-language', () => {
   if (doc) {
     frame.title = tr('documentContent');
     const first = toc.querySelector('button');
-    if (first) first.lastChild.nodeValue = tr('backToTop');
+    if (doc.pdf) showOutline(false);
+    else if (first) first.lastChild.nodeValue = tr('backToTop');
     $('#scope').textContent = anchor.exact ? tr('selection') : tr('whole');
     $('#compose span').textContent = anchor.exact ? tr('commentSelection') : tr('write');
     controls();

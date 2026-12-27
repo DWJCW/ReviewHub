@@ -64,6 +64,46 @@ class StoreTests(unittest.TestCase):
         self.assertEqual(s.get("doc", 1)["comments"][0], dict(c, replies=replies))
         json.dumps(s.get("doc", 1))
 
+    def test_deletion_is_a_revision_scoped_selection_and_retries_are_safe(self):
+        s = self.store
+        for anchor in ({}, {"exact": "  "}):
+            with self.assertRaises(ValueError):
+                s.comment("doc", 1, anchor, "", "delete")
+        args = ("doc", 1, {"exact": "第一版"}, "", "delete")
+        mark = s.comment(*args, request_id="strike")
+        self.assertEqual(mark["tag"], "delete")
+        self.assertEqual(Store(self.path).comment(*args, request_id="strike"), mark)
+        self.assertEqual(s.inbox()["items"][0]["tag"], "delete")
+        self.assertEqual(s.get("doc")["html"], "<p>第一版</p>")
+        with self.assertRaises(ValueError):
+            s.set_tag("doc", 1, mark["id"], "question")
+        whole = s.comment("doc", 1, {}, "note", "edit")
+        with self.assertRaises(ValueError):
+            s.set_tag("doc", 1, whole["id"], "delete")
+        s.publish("doc", "新版", "<p>第一版</p>", 1)
+        self.assertEqual(s.get("doc")["comments"], [])
+        self.assertEqual(s.get("doc", 1)["comments"], [mark, whole])
+
+    def test_delete_discussion_removes_audio_and_replies_only_on_the_target(self):
+        s = self.store
+        s.publish("other", "Other", "other", 0)
+        keep = s.comment("doc", 1, {}, "keep", "question")
+        mark = s.comment("doc", 1, {"exact":"版"}, "", "delete", ("audio/ogg", b"OggSsample"))
+        cid = mark["id"]
+        reply = s.reply("doc", 1, cid, "answer")
+        with self.assertRaises(KeyError):
+            s.delete_comment("other", 1, cid, reply["id"])
+        with self.assertRaises(Conflict):
+            s.delete_comment("doc", 1, cid, None)
+        self.assertEqual(s.get("doc")["comments"][1]["replies"], [reply])
+        s.delete_comment("doc", 1, cid, reply["id"])
+        self.assertEqual(s.get("doc")["comments"], [keep])
+        self.assertEqual(s.inbox()["total"], 1)
+        self.assertEqual(s.list_docs()[0]["open_count"], 1)
+        with closing(sqlite3.connect(self.path)) as db:
+            for table in ("attachments", "attachment_digests", "replies", "deletion_marks"):
+                self.assertEqual(db.execute(f"SELECT count(*) FROM {table}").fetchone()[0], 0)
+
     def test_cross_scope_and_missing_ids(self):
         s = self.store
         cid = s.comment("doc", 1, {}, "test", "discuss")["id"]

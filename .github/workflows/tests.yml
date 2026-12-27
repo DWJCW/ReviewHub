@@ -16,3 +16,12 @@ jobs:
           do
             node --check "$file"
           done
+  browser:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - run: npm install --ignore-scripts --no-save --no-audit --no-fund playwright-core@1.59.1
+      - run: CHROME="$(command -v google-chrome)" node tests/browser.cjs

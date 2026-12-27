@@ -107,7 +107,9 @@ Prefer separate PNG, JPEG and WebP images in `assets/` alongside the HTML. Put d
 
 Preview with `rh sync` or use `rh publish reviews/report/index.html`. The client skips known SHA-256 digests. Changing a file creates a new revision. Treat downloads as untrusted. The private install page offers an official standalone Skill ZIP. Run `rh update` to refresh the client and Skill, or rerun the installation command on older clients.
 
-Select a workspace and use **Upload PDF** to upload an unencrypted PDF up to **200 MiB**, or run `rh publish paper.pdf --id paper` in a bound project with the updated private client. Pages load on demand in 1 MiB chunks. Select text to comment and click a quote to return to its page. Image-only scans need a text layer for selection. Upload a revision with **Upload revision** to preserve earlier discussions. PDF.js 6.5.438 is served locally (see [license](reviewhub/static/pdfjs/LICENSE)).
+Select text in HTML or PDF to open a floating menu. **Question**, **Discuss** and **Suggestion** open the composer. **Delete** immediately marks the passage with a strikethrough, preserving the original file. Resolve the comment to hide the line or reopen it to restore it. To permanently remove a comment, use the trash button on its card and confirm. This also removes its replies and attached recording.
+
+Select a workspace and use **Upload PDF** to upload an unencrypted PDF up to **200 MiB**, or run `rh publish paper.pdf --id paper` in a bound project with the updated private client. PDFs load on demand in 1 MiB chunks. Scroll continuously, enter a page number or open **Contents** for embedded bookmarks. Only pages near the viewport render. Select text within one page to comment and click a quote to return to its page. Image-only scans need a text layer for selection. Upload a revision with **Upload revision** to preserve earlier discussions. PDF.js 6.5.438 is served locally (see [license](reviewhub/static/pdfjs/LICENSE)).
 
 ## Work through feedback
 

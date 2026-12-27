@@ -450,11 +450,12 @@ html[lang=de] #moveTarget{font-size:14px}
 }
 
 #pdfView{height:100%;display:flex;flex-direction:column;background:#e8ecf3}
-#pdfView nav{display:flex;gap:6px;align-items:center;justify-content:center;background:white;padding:6px;flex-wrap:wrap}
+#pdfView nav{margin:0;display:flex;gap:6px;align-items:center;justify-content:center;background:white;padding:6px;flex-wrap:wrap}
 #pdfView button,#uploadPdf{border:1px solid #ccd4e1;border-radius:7px;padding:5px 9px;background:white;color:#304ea9}
 #pdfView input{width:60px;text-align:center;padding:5px}
 .pdfScroll{overflow:auto;flex:1;min-height:0;padding:8px}
-.pdfPage{position:relative;margin:auto;background:white;box-shadow:0 2px 6px #0002}
+.pdfStrip{position:relative;display:flex;flex-direction:column;margin:auto;gap:12px}
+.pdfPage{height:var(--page-height);width:100%;flex:none;position:relative;margin:auto;background:white;box-shadow:0 2px 6px #0002}
 .pdfPage canvas{display:block;width:100%;height:100%}
 .textLayer{position:absolute;inset:0;overflow:clip;line-height:1;letter-spacing:normal;word-spacing:normal;text-align:initial;-webkit-text-size-adjust:none;forced-color-adjust:none;transform-origin:0 0;--min-font-size:1;--text-scale-factor:calc(var(--total-scale-factor) * var(--min-font-size));--min-font-size-inv:calc(1 / var(--min-font-size))}
 .textLayer :is(span,br){color:transparent;position:absolute;white-space:pre;cursor:text;transform-origin:0 0;user-select:text;-webkit-user-select:text}
@@ -463,3 +464,19 @@ html[lang=de] #moveTarget{font-size:14px}
 .textLayer ::selection{background:#448aff55}
 ::highlight(pdfSaved){background:#ffc74066}
 ::highlight(pdfFocus){background:#fb883b99}
+::highlight(pdfStrike){background:#ff647324;text-decoration:line-through solid #ca293e 2px}
+[data-tag=delete]{--fg:#b32138;--bg:#ffedf0}
+article:has([data-tag=delete]) .quote{text-decoration:line-through #ca293e 2px}
+article .deleteComment{padding:7px;color:#768197}
+article .deleteComment:hover,article .deleteComment:focus-visible,#selectionTools [data-action=delete]:hover{background:#ffedf0;color:#b32138}
+#selectionTools{position:fixed;z-index:4;display:flex;max-width:calc(100vw - 16px);background:white;border:1px solid #dce1ef;border-radius:12px;padding:4px;box-shadow:0 4px 20px #17234226,0 1px 3px #17234213;font-size:13px;user-select:none}
+#selectionTools button{gap:5px;padding:8px 10px}
+#selectionTools svg{width:16px;height:16px}
+#selectionTools button:hover{color:var(--accent);background:var(--wash)}
+#selectionTools [data-action=delete]{color:#b32138}
+#chapters .bookmarkInfo{color:var(--muted);padding:12px}
+@media(max-width:480px){
+  #selectionTools{font-size:12px}
+  #selectionTools button{flex-direction:column;gap:2px;padding:6px 7px;min-width:50px}
+  article .row{gap:2px;flex-wrap:wrap}
+}

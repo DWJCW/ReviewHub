@@ -177,6 +177,55 @@ async function workspaceTest(page, snap) {
   await choose('');
   await snap('all-workspaces');
 }
+// Valid PDF with a large, unreferenced stream before the xref. The first
+// page only needs objects at the two ends of the file.
+function largePDF(file, mib) {
+  const bytes=mib*1024**2, offsets=[0];
+  let head='%PDF-1.7\n';
+  function object(data) {
+    offsets.push(head.length);
+    head+=(offsets.length-1)+' 0 obj\n'+data+'\nendobj\n';
+  }
+  object('<< /Type /Catalog /Pages 2 0 R >>');
+  object('<< /Type /Pages /Kids [3 0 R] /Count 1 >>');
+  object('<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Resources << /Font << /F 4 0 R >> >> /Contents 5 0 R >>');
+  object('<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>');
+  const text='BT /F 24 Tf 60 650 Td (First page) Tj ET';
+  object('<< /Length '+text.length+' >>\nstream\n'+text+'\nendstream');
+  offsets.push(head.length);
+  head+='6 0 obj\n<< /Length '+bytes+' >>\nstream\n';
+  fs.writeFileSync(file,head);
+  fs.truncateSync(file,head.length+bytes);
+  const end='\nendstream\nendobj\n';
+  const xref='xref\n0 7\n0000000000 65535 f \n'+offsets.slice(1).map(n=>String(n).padStart(10,'0')+' 00000 n \n').join('');
+  fs.appendFileSync(file,end+xref+'trailer\n<< /Size 7 /Root 1 0 R >>\nstartxref\n'+(head.length+bytes+end.length)+'\n%%EOF\n');
+}
+async function rangeTest(page,dir) {
+  const file=path.join(dir,'large.pdf'), mib=Number(process.env.PDF_TEST_MIB || 8);
+  largePDF(file,mib);
+  const chooser=page.waitForEvent('filechooser');
+  await page.click('#uploadPdf');
+  await (await chooser).setFiles(file);
+  const first=page.locator('.textLayer').getByText('First page');
+  await first.waitFor({timeout:60000});
+  const parts=[];
+  const record=request=>{
+    const match=request.url().match(/\/pdf\/1\/(\d+)$/);
+    if (match && request.method()==='GET') parts.push(+match[1]);
+  };
+  page.on('request',record);
+  const start=Date.now();
+  await page.reload();
+  await first.waitFor();
+  const elapsed=Date.now()-start;
+  await page.click('#tocBtn');
+  await page.getByText('此 PDF 没有书签').waitFor();
+  page.off('request',record);
+  console.log('PDF reload',mib,'MiB padding, first text in',elapsed,'ms, chunks',parts);
+  assert(parts.includes(0) && parts.includes(mib) && parts.length<=3);
+  await page.click('#home');
+}
+
 async function test() {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(),'review-qa-'));
   const args = ['-m','reviewhub','--data',dir];
@@ -251,10 +300,47 @@ async function test() {
     await page.click('#panelBtn');
     assert(!await page.locator('aside').isVisible());
     await page.click('#panelBtn');
-    await para.evaluate(el => {
+    const selectHTML = () => para.evaluate(el => {
       const r = document.createRange(); r.setStart(el.firstChild,0); r.setEnd(el.firstChild,18);
       getSelection().removeAllRanges(); getSelection().addRange(r);
     });
+    await selectHTML();
+    await page.locator('#selectionTools').waitFor();
+    assert.deepEqual(await page.locator('#selectionTools button').allTextContents(),['提问','讨论','修改建议','删除']);
+    await snap('selection');
+    await page.click('[data-action=discuss]');
+    assert.equal(await page.getAttribute('.tags [data-tag=discuss]','aria-pressed'),'true');
+    await page.fill('#body','draft');
+    await selectHTML();
+    await page.click('[data-action=delete]');
+    await page.frames()[1].waitForFunction(()=>CSS.highlights.get('strike')?.size===1);
+    assert.equal(await page.inputValue('#body'),'draft');
+    await page.fill('#body','');
+    await page.reload();
+    await para.waitFor();
+    await page.frames()[1].waitForFunction(()=>CSS.highlights.get('strike')?.size===1);
+    await snap('html-strike');
+    await page.getByRole('button',{name:'解决',exact:true}).click();
+    await page.frames()[1].waitForFunction(()=>CSS.highlights.get('strike')?.size===0);
+    await page.getByRole('button',{name:'重新打开',exact:true}).click();
+    await page.frames()[1].waitForFunction(()=>CSS.highlights.get('strike')?.size===1);
+    page.once('dialog',d=>d.dismiss());
+    await page.click('.deleteComment');
+    assert.equal(await page.locator('article').count(),1);
+    page.once('dialog',d=>d.accept());
+    await page.click('.deleteComment');
+    await page.frames()[1].waitForFunction(()=>CSS.highlights.get('strike')?.size===0);
+    await page.reload();
+    await para.waitFor();
+    assert.equal(await page.locator('article').count(),0);
+    await page.setViewportSize({width:360,height:760});
+    await selectHTML();
+    await page.locator('#selectionTools').waitFor();
+    assert(await page.locator('#selectionTools').evaluate(el=>el.getBoundingClientRect().right<=innerWidth));
+    await snap('mobile-selection');
+    await page.click('[data-action=question]');
+    await page.locator('#body:focus').waitFor();
+    await page.setViewportSize({width:1360,height:860});
     await page.locator('#quote').waitFor();
     await page.fill('#body','第一版的批注怎样保留？');
     await page.click('#record');
@@ -382,33 +468,63 @@ async function test() {
     await snap('plan');
     await workspaceTest(page,snap);
     await page.click('#workspaceList .workspaceItem[data-id="default"]');
+    await rangeTest(page,dir);
     const sample = await browser.newPage();
-    await sample.setContent('<p>Repeat</p><p style="break-before:page">Repeat</p>');
-    const buffer = await sample.pdf();
+    await sample.setContent(Array.from({length:24},(_,i)=>
+      '<h1 style="break-before:page">Chapter '+(i+1)+'</h1><p>Repeat</p>').join(''));
+    const buffer = await sample.pdf({outline:true,tagged:true});
     await sample.close();
     const chooser = page.waitForEvent('filechooser');
     await page.click('#uploadPdf');
     await (await chooser).setFiles({name:'论文.pdf',mimeType:'application/pdf',buffer});
-    await page.locator('.textLayer span').first().waitFor();
-    await page.click('#pdfView button[aria-label="下一页"]');
-    await page.waitForFunction(()=>document.querySelector('#pdfView input').value==='2' &&
-      document.querySelector('.textLayer span'));
-    await page.evaluate(()=>getSelection().selectAllChildren(document.querySelector('.textLayer span')));
+    const pdfPage = n=>page.locator('.pdfPage[data-page="'+n+'"]');
+    await pdfPage(1).locator('.textLayer span').first().waitFor();
+    assert.equal(await page.locator('.pdfPage').count(),24);
+    assert(await page.locator('.pdfPage canvas').count()<5);
+    await page.mouse.move(350,520);
+    await page.mouse.wheel(0,1200);
+    await page.waitForFunction(()=>+document.querySelector('#pdfView input').value>=2);
+    await page.click('#tocBtn');
+    await page.getByRole('button',{name:'Chapter 14',exact:true}).click();
+    await pdfPage(14).getByText('Repeat').waitFor();
+    await page.waitForFunction(()=>document.querySelector('#pdfView input').value==='14');
+    assert.equal(await pdfPage(1).locator('canvas').count(),0);
+    const selectPDF = n=>pdfPage(n).getByText('Repeat').dblclick();
+    await selectPDF(14);
+    await page.click('[data-action=edit]');
     await page.locator('#quote').waitFor();
-    await page.fill('#body','Review page two');
+    assert.equal(await page.getAttribute('.tags [data-tag=edit]','aria-pressed'),'true');
+    await page.fill('#body','Review page fourteen');
     await page.click('#submit');
     await page.locator('#threads .quote').waitFor();
+    await page.fill('#pdfView input','2');
+    await page.press('#pdfView input','Enter');
+    await pdfPage(2).getByText('Repeat').waitFor();
+    await selectPDF(2);
+    await page.click('[data-action=delete]');
+    await page.waitForFunction(()=>CSS.highlights.get('pdfStrike')?.size===1);
+    await snap('pdf-strike');
+    await page.click('#pdfView button[aria-label="放大"]');
+    await page.waitForFunction(()=>CSS.highlights.get('pdfStrike')?.size===1);
     await page.reload();
-    await page.locator('.textLayer span').first().waitFor();
-    await page.click('#threads .quote');
+    await pdfPage(1).locator('.textLayer span').first().waitFor();
+    await page.click('article:has(.badge[data-tag=edit]) .quote');
     await page.waitForFunction(()=>CSS.highlights.get('pdfFocus')?.size===1);
+    assert.equal(await page.inputValue('#pdfView input'),'14');
+    assert.equal(await page.evaluate(()=>CSS.highlights.get('pdfStrike').size),0);
+    await page.click('article:has(.badge[data-tag=delete]) .quote');
+    await page.waitForFunction(()=>CSS.highlights.get('pdfStrike')?.size===1);
     assert.equal(await page.inputValue('#pdfView input'),'2');
+    page.once('dialog',d=>d.accept());
+    await page.click('article:has(.badge[data-tag=delete]) .deleteComment');
+    await page.waitForFunction(()=>CSS.highlights.get('pdfStrike')?.size===0);
+    assert.equal(await page.locator('article').count(),1);
     await page.click('#home');
     await page.click('#logout');
     await page.locator('#login').waitFor();
     assert.deepEqual(errors,[]);
     await answerTest(browser);
-    console.log('Browser PASS · languages / selection / voice / playback / thread / revisions / MathML / isolation / mobile / workspaces / lock / simulated AI answer');
+    console.log('Browser PASS · continuous PDF / bookmarks / range loading / deletion / languages / selection / voice / playback / thread / revisions / MathML / isolation / mobile / workspaces / lock / simulated AI answer');
   } catch(e) {
     console.error(errors, page && await page.locator('body').innerText().catch(()=>''));
     throw e;
