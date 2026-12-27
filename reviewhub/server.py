@@ -182,7 +182,7 @@ class Handler(BaseHTTPRequestHandler):
                 mime, content = store.audio(m[1])
                 return self._send(200, content, mime)
             return self._error(404, "未找到")
-        m = re.fullmatch(DOC + r"/(comments|replies|status|move|answer)", self.path)
+        m = re.fullmatch(DOC + r"/(comments|replies|tag|status|move|answer)", self.path)
         agent = remote and re.fullmatch(r"/api/agent/([a-z_]{1,48})", self.path)
         if not m and not agent and self.path not in ("/api/workspaces/create","/api/workspaces/rename"):
             return self._error(404, "未找到")
@@ -223,7 +223,9 @@ class Handler(BaseHTTPRequestHandler):
         if type(data.get("version")) is not int:
             raise ValueError
         doc, version = m[1], data["version"]
-        if m[2] == "status":
+        if m[2] == "tag":
+            result = store.set_tag(doc, version, data.get("comment_id"), data.get("tag"))
+        elif m[2] == "status":
             result = store.status(doc, version, data.get("comment_id"), data.get("status"))
         else:
             rid = data.get("request_id")

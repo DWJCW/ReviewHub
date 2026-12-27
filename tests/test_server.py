@@ -107,6 +107,11 @@ class TestHub(unittest.TestCase):
         self.assertEqual(reply["author"],"user")
         self.assertEqual(self.request(root+"status",dict(ref,status="resolved"))[1]["status"],"resolved")
         self.assertEqual(self.request("/api/docs/hello?version=1")[1]["comments"][0]["status"],"resolved")
+        self.assertEqual(self.request(root+"tag",dict(ref,tag="unknown"))[0],400)
+        for tag in ("discuss", "edit", "question"):
+            self.assertEqual(self.request(root+"tag",dict(ref,tag=tag)),(200,{"tag":tag}))
+            saved = self.request("/api/docs/hello?version=1")[1]["comments"][0]
+            self.assertEqual((saved["tag"],saved["status"],saved["replies"]), (tag,"resolved",[reply]))
         target = self.data/"snapshot.db"
         self.cli("backup",target)
         self.cli("backup",target,expect=1)
