@@ -1,6 +1,6 @@
 """Client-side review snapshots. The agent talks only to its private ReviewHub."""
 from contextlib import closing
-from hashlib import sha256
+from hashlib import file_digest, sha256
 from http.client import HTTPSConnection, HTTPException
 from pathlib import Path
 import base64
@@ -12,7 +12,7 @@ import tempfile
 from .agent_mcp import _tools
 from .mcp import _validate
 from .native import _to_wav
-from .store import Conflict, _audio, _doc, _workspace, _version
+from .store import PDF_LIMIT, PDF_CHUNK, Conflict, _audio, _doc, _workspace, _version
 
 HOST = '@REVIEWHUB_HOST@'
 ORIGIN = 'https://' + HOST
@@ -48,7 +48,10 @@ def _request(path, payload=None):
         raise ValueError('请从私网 ReviewHub 的 /install 获取专属客户端')
     headers = {'Accept': 'application/json', 'Origin':ORIGIN, 'X-ReviewHub-Agent':'1'}
     body = None
-    if payload is not None:
+    if isinstance(payload, bytes):
+        headers['Content-Type'] = 'application/octet-stream'
+        body = payload
+    elif payload is not None:
         headers['Content-Type'] = 'application/json'
         body = json.dumps(payload,ensure_ascii=False,allow_nan=False).encode()
     limit = MAX if payload is None else 64*1024**2
@@ -147,6 +150,52 @@ class Client:
             write(out,raw)
         return {'path':str(out),'mime':mime,'size':size,'sha256':digest,'cached':cached}
 
+    def publish_pdf(self, pdf, **job):
+        with pdf.open("rb") as source:
+            size = os.fstat(source.fileno()).st_size
+            if not 0 < size <= PDF_LIMIT or source.read(5) != b"%PDF-":
+                raise ValueError("需要不超过 200 MiB 的 PDF")
+            source.seek(max(0, size-1024))
+            if b"%%EOF" not in source.read(1024):
+                raise ValueError("PDF 文件不完整")
+            source.seek(0)
+            upload = self.request("/api/pdf/start", {"size": size})
+            token = upload["token"]
+            if not re.fullmatch("[0-9a-f]{32}", token) or upload["chunk"] != PDF_CHUNK:
+                raise ValueError("Invalid upload")
+            for part, offset in enumerate(range(0, size, PDF_CHUNK)):
+                data = source.read(min(size-offset, PDF_CHUNK))
+                self.request(f"/api/pdf/{token}/{part}", data)
+        result = self.request("/api/pdf/finish", dict(job, token=token))
+        return dict(result, url=ORIGIN + "/?doc=" + job["doc_id"])
+
+    def _download_pdf(self, parent, doc):
+        target = parent / "source.pdf"
+        size, digest = doc["pdf"]["size"], doc["pdf"]["sha256"]
+        if type(size) is not int or not 0 < size <= PDF_LIMIT or doc["pdf"]["chunk"] != PDF_CHUNK:
+            raise ValueError("Invalid PDF metadata")
+        if (not target.is_symlink() and target.is_file() and target.stat().st_uid == os.getuid()
+                and not target.stat().st_mode & 0o077 and target.stat().st_size == size):
+            with target.open("rb") as src:
+                if file_digest(src, "sha256").hexdigest() == digest:
+                    return target
+        fd, tmp = tempfile.mkstemp(dir=parent)
+        try:
+            h = sha256()
+            with os.fdopen(fd, "wb") as out:
+                for part, offset in enumerate(range(0, size, PDF_CHUNK)):
+                    mime, data = self.request(f"/api/docs/{doc['id']}/pdf/{doc['version']}/{part}")
+                    if mime != "application/octet-stream" or len(data) != min(PDF_CHUNK, size-offset):
+                        raise ValueError("PDF 分块不完整")
+                    h.update(data)
+                    out.write(data)
+            if h.hexdigest() != digest:
+                raise ValueError("PDF 摘要有误")
+            os.replace(tmp, target)
+            return target
+        finally:
+            Path(tmp).unlink(missing_ok=True)
+
     def snapshot(self, workspace, doc_id, version=None):
         args = dict(workspace=workspace,doc_id=doc_id)
         if version is not None:
@@ -165,7 +214,9 @@ class Client:
         parent = self._dir(workspace,doc_id,doc['version'])
         source = parent/'source.html.txt'
         html = doc.pop("html").encode()
-        if not _valid_cached(source,len(html),doc['sha256']):
+        if "pdf" in doc:
+            source = self._download_pdf(parent, doc)
+        elif not _valid_cached(source,len(html),doc['sha256']):
             write(source,html)
         clips, paths, errors = [], {}, []
         for c in doc['comments']:

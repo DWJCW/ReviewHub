@@ -1,5 +1,6 @@
 """Loopback UI and shared review API. Private proxy ingress is isolated in private.py."""
 import base64
+import zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 from pathlib import Path
@@ -11,15 +12,18 @@ import sqlite3
 import threading
 
 from .reader import frame, SCRIPT_HASH, STYLE_HASH
-from .store import Conflict
+from .store import PDF_CHUNK, Conflict
 
 ROOT = Path(__file__).parent / "static"
 STATIC = {"/": ("index.html", "text/html; charset=utf-8"),
           "/app.css": ("app.css", "text/css; charset=utf-8"),
           "/i18n.js": ("i18n.js", "text/javascript; charset=utf-8"),
           "/app.js": ("app.js", "text/javascript; charset=utf-8")}
+for name in ("pdf.min.mjs","pdf.worker.min.mjs"):
+    STATIC["/pdfjs/"+name] = ("pdfjs/"+name, "text/javascript; charset=utf-8")
+STATIC["/pdf.js"] = ("pdf.js", "text/javascript; charset=utf-8")
 CSP = (f"default-src 'none'; script-src 'self' '{SCRIPT_HASH}'; style-src 'self' '{STYLE_HASH}'; "
-       "img-src data:; frame-src 'self'; connect-src 'self'; media-src blob:; "
+       "worker-src 'self'; font-src 'self' blob: data:; img-src data:; frame-src 'self'; connect-src 'self'; media-src blob:; "
        "object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
 LIMIT = 12 * 1024 * 1024
 LIBRARY = re.compile(r"/(?:\?(?:doc=[A-Za-z0-9_-]{1,80}|workspace=[a-z0-9][a-z0-9_-]{0,47}))?")
@@ -149,6 +153,10 @@ class Handler(BaseHTTPRequestHandler):
         if not post and page in STATIC:
             name, mime = STATIC[page]
             return self._send(200, (ROOT / name).read_bytes(), mime)
+        if not post and re.fullmatch(r"/pdfjs/(?:cmaps|standard_fonts)/[a-zA-Z0-9_-]+\.(?:bcmap|ttf|pfb)", page):
+            with zipfile.ZipFile(ROOT/"pdfjs/resources.zip") as resources:
+                data = resources.read(page.removeprefix("/pdfjs/"))
+            return self._send(200, data, "font/ttf" if page.endswith(".ttf") else "application/octet-stream")
         if remote and not post and page in ("/install/style.css", "/install/copy.js"):
             if page.endswith(".css"):
                 return self._send(200, (ROOT/"install.css").read_bytes(), "text/css; charset=utf-8")
@@ -178,13 +186,27 @@ class Handler(BaseHTTPRequestHandler):
                 doc = store.get(m[1], int(m[2]) if m[2] else None)
                 doc["frame"] = frame(doc.pop("html"))
                 return self._send(200, doc)
+            if m := re.fullmatch(DOC + r"/pdf/([1-9][0-9]{0,8})/([0-9]{1,3})", self.path):
+                return self._send(200, store.pdf_part(m[1], int(m[2]), int(m[3])), "application/octet-stream")
             if m := re.fullmatch(r"/api/audio/([a-f0-9]{32})", self.path):
                 mime, content = store.audio(m[1])
                 return self._send(200, content, mime)
             return self._error(404, "未找到")
         m = re.fullmatch(DOC + r"/(comments|replies|tag|status|move|answer)", self.path)
+        if upload := re.fullmatch(r"/api/pdf/([a-f0-9]{32})/([0-9]{1,3})", self.path):
+            if (h.get_content_type() != "application/octet-stream" or "Transfer-Encoding" in h
+                    or len(h.get_all("Content-Length", [])) != 1):
+                raise ValueError
+            size = int(h["Content-Length"])
+            if not 0 < size <= PDF_CHUNK:
+                return self._error(413, "PDF chunk too large")
+            data = self.rfile.read(size)
+            if len(data) != size:
+                raise ValueError
+            store.put_pdf(upload[1], int(upload[2]), data)
+            return self._send(200, {"ok": True})
         agent = remote and re.fullmatch(r"/api/agent/([a-z_]{1,48})", self.path)
-        if not m and not agent and self.path not in ("/api/workspaces/create","/api/workspaces/rename"):
+        if not m and not agent and self.path not in ("/api/workspaces/create","/api/workspaces/rename","/api/pdf/start","/api/pdf/finish"):
             return self._error(404, "未找到")
         if agent and h.get_all("X-ReviewHub-Agent") != ["1"]:
             return self._error(403, "需要 ReviewHub 客户端")
@@ -197,6 +219,10 @@ class Handler(BaseHTTPRequestHandler):
         data = json.loads(self.rfile.read(length).decode("utf-8"))
         if not isinstance(data, dict):
             raise ValueError
+        if self.path == "/api/pdf/start":
+            return self._send(200, store.start_pdf(**data))
+        if self.path == "/api/pdf/finish":
+            return self._send(200, store.finish_pdf(**data))
         if agent:
             return self._send(200, agent_api.run(store, agent[1], data, origin))
         if self.path == "/api/workspaces/create":

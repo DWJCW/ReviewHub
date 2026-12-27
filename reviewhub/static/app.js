@@ -112,7 +112,10 @@ async function api(path, data, {audio = false, code, signal} = {}) {
   if (direct && (path === 'session' || path === 'logout')) throw new Error(tr('privateSession'));
   if (path === 'session') headers.Authorization = 'Bearer ' + code;
   const init = {headers, referrerPolicy:'same-origin', cache:'no-store', credentials:direct ? 'omit' : 'same-origin', redirect:'error', signal};
-  if (data) {
+  if (data instanceof Blob) {
+    init.method = "POST";
+    init.body = data;
+  } else if (data) {
     headers['Content-Type'] = 'application/json';
     init.method = 'POST';
     init.body = JSON.stringify(data);
@@ -184,6 +187,7 @@ $('#panelBtn').onclick = function () {
 function jump(value, item) {
   for (const other of list.children) other.classList.toggle('selected',item === other);
   drawer(false);
+  if (doc?.pdf) return pdfReader?.jump(value);
   frame.contentWindow.postMessage({type:'focus',anchor:value}, '*');
 }
 window.addEventListener('message', e => {
@@ -319,6 +323,7 @@ function drawSpaces() {
   const active = workspaces.get(workspace);
   $('#newWorkspace').hidden = !managed;
   $('#renameWorkspace').hidden = !managed;
+  $('#uploadPdf').hidden = !active;
   $('#spaceMeta').hidden = !active;
   $('#spaceId').textContent = active?.id || '';
   $('#libraryTitle').textContent = active?.name || tr('library');
@@ -463,7 +468,11 @@ $('#retry').onclick = () => {
 };
 // A newly mounted iframe avoids adding a hidden history entry for each revision.
 function mountFrame(html) {
+  pdfReader?.close();
+  pdfReader = null;
+  $('#pdfView').hidden = true;
   const next = frame.cloneNode(false);
+  next.hidden = false;
   next.srcdoc = html;
   frame.replaceWith(next);
   frame = next;
@@ -542,6 +551,19 @@ async function load(id, version, code, selected = workspace) {
       mountFrame(doc.frame);
     }
     view('main');
+    if (doc.pdf) {
+      frame.hidden = $('#outline').hidden = $('#fontBtn').hidden = true;
+      $('#pdfView').hidden = false;
+      if (!same) {
+        const {reader} = await import('/pdf.js');
+        pdfReader = reader($('#pdfView'), doc, api, value => {
+          if (busy) return;
+          pickQuote(value);
+          $('main').classList.remove('focus');
+          $('#panelBtn').setAttribute('aria-pressed','false');
+        }, () => uploadPdf(doc.workspace,doc), toast);
+      }
+    }
     pickers();
     render(!same);
     syncRoute(doc.id);
@@ -823,6 +845,7 @@ function thread(c) {
 function markQuotes(){
   if(!doc) return;
   const items=doc.comments.filter(c=>c.anchor?.exact).slice(-200).reverse().map(({id,anchor})=>({id,anchor}));
+  if (doc.pdf) return pdfReader?.mark(doc.comments);
   frame.contentWindow.postMessage({type:'marks',items},'*');
 }
 function render(top = false, relabel = false) {
@@ -1090,3 +1113,38 @@ document.addEventListener('reviewhub-language', () => {
 });
 load(routeId(), undefined, activation);
 activation = null;
+
+let pdfReader;
+function uploadPdf(space, previous) {
+  const input = $('#pdfFile');
+  input.value = '';
+  input.onchange = async () => {
+    const file = input.files[0];
+    if (!file || busy) return;
+    if (!file.size || file.size > 200 * 1024**2) return toast(tr('pdfLimit'));
+    if (previous && !confirm(tr('pdfConfirm',{title:previous.title}))) return;
+    const button = previous ? $('#pdfUpdate') : $('#uploadPdf');
+    if (!button) return;
+
+    button.disabled = true;
+    try {
+      button.textContent = tr('pdfCheck');
+      const {check} = await import('/pdf.js');
+      await check(file);
+      const {token,chunk} = await api('pdf/start',{size:file.size});
+      for (let i=0; i*chunk<file.size; i++) {
+        button.textContent = Math.floor(i*chunk/file.size*100) + '%';
+        await api('pdf/'+token+'/'+i,file.slice(i*chunk,(i+1)*chunk,'application/octet-stream'));
+      }
+      const result = await api('pdf/finish',{token,workspace:space,
+        title:previous?.title || file.name.replace(/\.pdf$/i,'').trim().slice(0,160) || 'PDF',
+        doc_id:previous?.id || 'pdf-'+token,base_version:previous?.version || 0});
+      if (button.isConnected && (previous ? doc?.id === previous.id : !doc && workspace === space))
+        await load(result.id,result.version,null,space);
+      else toast(tr('pdfDone',{space}));
+    } catch (error) { toast(error.message); }
+    finally { button.disabled = false; button.textContent = tr(previous?'pdfRevise':'pdfUpload'); input.value = ''; }
+  };
+  input.click();
+}
+$('#uploadPdf').onclick = () => uploadPdf(workspace);

@@ -3,6 +3,20 @@
 // The order in each row is Simplified Chinese, English and German.
 const ReviewLocale = (() => {
   const messages = {
+    pdfUpload: ['上传 PDF','Upload PDF','PDF hochladen'],
+    pdfRevise: ['上传新版','Upload revision','Neue Version'],
+    pdfPrevious: ['上一页','Previous page','Vorherige Seite'],
+    pdfNext: ['下一页','Next page','Nächste Seite'],
+    pdfPage: ['页码','Page number','Seitenzahl'],
+    pdfOut: ['缩小','Zoom out','Verkleinern'],
+    pdfIn: ['放大','Zoom in','Vergrößern'],
+    pdfLoad: ['正在加载 PDF…','Loading PDF…','PDF wird geladen…'],
+    pdfFailure: ['PDF 加载失败，请刷新重试','Could not load PDF. Reload to retry.','PDF konnte nicht geladen werden. Bitte neu laden.'],
+    pdfInvalid: ['无法打开 PDF，请检查文件是否损坏或加密','Cannot open PDF. Check for damage or encryption.','PDF kann nicht geöffnet werden. Datei beschädigt oder verschlüsselt?'],
+    pdfCheck: ['检查 PDF…','Checking PDF…','PDF wird geprüft…'],
+    pdfLimit: ['PDF 最大为 200 MiB','PDF limit is 200 MiB','Maximale PDF-Größe 200 MiB'],
+    pdfDone: ['PDF 已上传至 {space}','PDF uploaded to {space}','PDF in {space} hochgeladen'],
+    pdfConfirm: ['将 PDF 发布为《{title}》的新版本？旧版及批注将保留。','Publish a new PDF version of “{title}”? Earlier versions and comments will be kept.','Neue PDF-Version von „{title}“ veröffentlichen? Ältere Versionen und Kommentare bleiben erhalten.'],
     language: ['界面语言','Interface language','Sprache der Oberfläche'],
     appTitle: ['ReviewHub · 文章审阅','ReviewHub · Document review','ReviewHub · Dokumentprüfung'],
     backLibrary: ['返回文档库','Back to library','Zurück zur Bibliothek'],
