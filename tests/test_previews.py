@@ -1,9 +1,45 @@
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import Mock, patch
 
-from reviewhub import agent_api, previews
+from reviewhub import agent_api, previews, stt
 from reviewhub.store import Store
+
+
+class WorkerTests(unittest.TestCase):
+    def test_model_idle_timer_resets_after_each_job(self):
+        torch = Mock()
+        with (
+            patch.dict("sys.modules", torch=torch),
+            patch.object(stt, "Store"),
+            patch.object(stt, "setup"),
+            patch.object(stt, "process"),
+            patch.object(stt, "Qwen") as load,
+            patch.object(stt, "time") as clock,
+            patch.object(stt, "pending") as poll,
+        ):
+            def jobs():
+                clock.monotonic.return_value = 0
+                yield None
+                load.assert_not_called()
+                yield "first"
+                clock.monotonic.return_value = 300
+                yield None
+                yield "second"
+                clock.monotonic.return_value = 300 + 1799
+                yield None
+                load.assert_called_once()
+                torch.cuda.empty_cache.assert_not_called()
+                clock.monotonic.return_value = 300 + 1800
+                yield None
+                torch.cuda.empty_cache.assert_called_once()
+                yield "third"
+
+            poll.side_effect = jobs()
+            with self.assertRaises(StopIteration):
+                stt.main()
+            self.assertEqual(load.call_count, 2)
 
 
 class ContextTests(unittest.TestCase):

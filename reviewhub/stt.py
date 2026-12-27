@@ -7,6 +7,8 @@ import time
 from .previews import pending, process, setup
 from .store import Store
 
+MODEL_IDLE_SECONDS = 30 * 60
+
 
 def decode(mime, data):
     """Limit container and codec choices and bound the output to ten minutes."""
@@ -84,7 +86,7 @@ def main():
             process(store, job, engine, int(time.time()))
             idle = time.monotonic()
         else:
-            if engine is not None and time.monotonic() - idle > 90:
+            if engine is not None and time.monotonic() - idle >= MODEL_IDLE_SECONDS:
                 import gc
                 import torch
 
