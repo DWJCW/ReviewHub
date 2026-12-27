@@ -40,7 +40,10 @@ class ProjectCLITests(unittest.TestCase):
             self.store.put_pdf(token, int(part), payload)
             return {"ok": True}
         if path.startswith("/api/docs/"):
-            _, _, _, doc_id, _, version, part = path.split("/")
+            _, _, _, doc_id, kind, version, part = path.split("/")
+            if kind == 'files':
+                return "application/octet-stream", self.store.resource(doc_id, int(version), part)
+            self.assertEqual(kind, 'pdf')
             return "application/octet-stream", self.store.pdf_part(doc_id, int(version), int(part))
         if path.startswith("/api/audio/"):
             self.assertIsNone(payload)
@@ -164,7 +167,7 @@ class ProjectCLITests(unittest.TestCase):
     def test_reject_foreign_files_links_and_invalid_batch_before_upload(self):
         self.cli("bind", "default")
         self.file("reviews/a/index.html", "valid")
-        oversized = self.file("reviews/b/index.html", "x" * (4 * 1024**2 + 1))
+        oversized = self.file("reviews/b/index.html", "x" * (10 * 1024**2 + 1))
         other = self.file("../another/index.html", "private")
         link = self.project / "linked.html"
         link.symlink_to(other)
@@ -290,3 +293,101 @@ class ProjectCLITests(unittest.TestCase):
         self.assertTrue(result["complete"])
         self.assertEqual({d["doc_id"] for d in result["snapshots"]}, {f"d{i}" for i in range(101)})
         self.assertEqual([q["offset"] for p, q in self.requests if p.endswith("/list_documents")], [0, 100])
+
+    def test_attachment_only_revision_and_dedup(self):
+        self.cli('bind','default')
+        self.file('reviews/a/index.html','<a download href="attachments/data.zip">Download</a>')
+        resource = self.file('reviews/a/attachments/data.zip','one')
+        first, = self.cli('sync')['documents']
+        self.assertFalse(any(p.endswith('stage_resource') for p,_ in self.requests))
+        doc = first['doc_id']
+        for version, value in [(1,'one'),(1,'one'),(2,'two')]:
+            resource.write_text(value)
+            result, = self.cli('sync','--apply')['documents']
+            self.assertEqual(result['version'],version)
+        uploads = [q for p,q in self.requests if p.endswith('stage_resource') and 'content' in q]
+        self.assertEqual(len(uploads),2)
+        for version, value in [(1,b'one'),(2,b'two')]:
+            key = self.store.get(doc,version)['files'][0]['digest']
+            self.assertEqual(self.store.resource(doc,version,key),value)
+
+    def test_archive_includes_verified_files_and_reports_corruption(self):
+        self.cli("bind", "default")
+        self.file("reviews/a/index.html", '<a download href="attachments/report.zip">Data</a>')
+        path = self.file("reviews/a/attachments/report.zip", "one")
+        first, = self.cli("sync", "--apply")["documents"]
+        path.write_text("two")
+        self.cli("sync", "--apply")
+        self.client.call("pull_review", workspace="default", doc_id=first["id"])
+        self.assertFalse(any("/files/" in url for url, _ in self.requests))
+
+        def broken(url, payload=None):
+            if "/files/2/" in url:
+                return "application/octet-stream", b"bad"
+            return self.transport(url, payload)
+
+        with patch.object(self.client, "request", broken):
+            partial = self.cli("archive", "default", "--history", exit_code=2)
+        self.assertFalse(partial["complete"])
+        self.assertEqual([r["failed"] for r in partial["snapshots"]], [0, 1])
+        missing = json.loads(Path(partial["snapshots"][1]["comments_json"]).read_bytes())
+        self.assertEqual(missing["local_files"], {})
+        self.assertEqual(missing["file_errors"][0]["path"], "attachments/report.zip")
+
+        full = self.cli("archive", "default", "--history")
+        self.assertTrue(full["complete"])
+        for row, data in zip(full["snapshots"], (b"one", b"two"), strict=True):
+            snapshot = json.loads(Path(row["comments_json"]).read_bytes())
+            target = Path(snapshot["local_files"]["attachments/report.zip"])
+            self.assertEqual(target.name, snapshot["files"][0]["digest"] + ".bin")
+            self.assertEqual(target.read_bytes(), data)
+        self.assertEqual(sum("/files/" in url for url, _ in self.requests), 2)
+
+    def test_pdf_and_html_versions_share_no_files(self):
+        self.cli("bind", "default")
+        self.file("paper.pdf", "%PDF-1.7\n%%EOF")
+        self.cli("publish", "paper.pdf", "--id", "paper")
+        manifest = self.store.get("paper")["html"]
+        # Even literal HTML identical to the compatibility manifest is a new revision.
+        self.store.publish("paper", "paper", manifest, 1)
+        self.assertNotIn("pdf", self.store.get("paper", 2))
+        self.file("paper.html", '<a download href="attachments/data.txt">Data</a>')
+        self.file("attachments/data.txt", "example")
+        self.cli("publish", "paper.html", "--id", "paper", "--base", "2")
+        self.cli("publish", "paper.pdf", "--base", "3")
+        self.assertIn("files", self.store.get("paper", 3))
+        self.assertNotIn("files", self.store.get("paper", 4))
+        self.assertEqual(self.store.get("paper", 1)["pdf"], self.store.get("paper", 4)["pdf"])
+        self.assertEqual(self.store.get("paper")["versions"], [1, 2, 3, 4])
+
+    def test_resource_validation(self):
+        from reviewhub.resources import collect
+        path = self.file('attachments/a.txt','text')
+        (path.parent/'link').symlink_to(path)
+        for name in ['../a','link','missing','/etc/passwd','.env','a%20b']:
+            with self.assertRaises(ValueError):
+                list(collect(self.project, f'<a download href="attachments/{name}">'))
+        self.file('assets/test.png','<script>')
+        with self.assertRaises(ValueError):
+            list(collect(self.project,'<img src="assets/test.png">'))
+        with self.assertRaises(ValueError):
+            self.store.stage('a'*64, b'wrong')
+        with self.assertRaises(ValueError):
+            self.store.publish('doc','a','<a download href="attachments/a.txt">',0)
+
+    def test_verified_update(self):
+        from hashlib import sha256
+        from unittest.mock import Mock
+        client = Mock()
+        for package in (b'wrong', b'ok'):
+            client.request.side_effect = [('text/plain',sha256(b'ok').hexdigest().encode()),
+                                          ('application/octet-stream',package)]
+            with patch('subprocess.run') as run:
+                run.return_value.returncode = 0
+                if package == b'wrong':
+                    with self.assertRaises(ValueError):
+                        agent_cli.update(client)
+                    run.assert_not_called()
+                else:
+                    agent_cli.update(client)
+                    self.assertEqual([c.args[0][-1] for c in run.call_args_list],['install','doctor'])

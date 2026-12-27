@@ -34,12 +34,18 @@ python3 -m reviewhub publish field-notes revised.html --title "田野笔记" --b
 
 刷新后可在阅读页切换版本。`--base 1` 表示基于第一版修订，若已有更新版本，发布会提示冲突。每版单独保留批注。
 
-支持单个 UTF-8 HTML 文件，最大 4 MiB。阅读器保存原文件，展示时保留标题、列表、表格、折叠区和内嵌 PNG、JPEG、WebP 图片，过滤脚本、自定义样式和外部资源。
+支持单个 UTF-8 HTML 文件，最大 10 MiB。阅读器保存原文件，展示时保留标题、列表、表格、折叠区和内嵌 PNG、JPEG、WebP 图片，过滤脚本、自定义样式和外部资源。
+
+发布图片时优先把 PNG、JPEG、WebP 放到 HTML 同级的 `assets/`。ZIP 等下载文件放在 `attachments/`。只收集显式引用的文件，文件名可用中英文、数字、空格、短横线、下划线、括号和点。禁止符号链接和上级路径。HTML 以外的文件单个最大 16 MiB，合计最大 100 MiB，最多 200 个。
+
+```html
+<img src="assets/chart.png" alt="实验结果">
+<a href="attachments/example.zip" download>示例文件</a>
+```
+
+用 `rh sync` 预览清单，或直接执行 `rh publish reviews/report/index.html`。文件按 SHA-256 去重，修改附件会创建新版本。仅下载可信附件。私网安装页提供独立的官方 Skill ZIP。对 Agent 说“更新 ReviewHub”或运行 `rh update` 同步客户端和技能，旧客户端请重跑安装页命令。
 
 进入具体工作区，点击「上传 PDF」即可发布单个不超过 **200 MiB** 的 PDF。浏览器按需读取 1 MiB 分块。输入页码跳转，也可逐页翻阅、缩放、选中文字批注。点击批注引用可定位回原页。「上传新版」保留旧版和对应讨论。请选择未加密的 PDF。纯扫描页可阅读，但选文需要文字层。
-
-私网客户端更新后也可从已绑定项目运行 `rh publish 论文.pdf --id thesis`。PDF 原件由 `pull_review` 下载并校验，`get_document` 返回文件信息，HTML 字段只包含摘要。
-
 ## 接入 Agent
 
 **本机审阅单篇文档时**，把 MCP 客户端的工作目录设为仓库根目录，启动命令设为 `python3 -m reviewhub mcp field-notes`。默认可读各版本、查看批注及录音元信息、追加回复。加 `--allow-publish` 后可发布新版。

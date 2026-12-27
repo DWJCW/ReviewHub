@@ -1,5 +1,6 @@
 """Local ReviewHub client and project binding. Run via the signed-in tailnet."""
 import argparse
+import base64
 from contextlib import contextmanager
 import fcntl
 from hashlib import sha256
@@ -9,6 +10,7 @@ from pathlib import Path
 import re
 import sys
 
+from . import resources
 from .client import Client, ORIGIN, TOOLS, OneThread, folder, write
 from .mcp import _validate
 from .store import PDF_LIMIT, Conflict, _doc, _workspace
@@ -46,8 +48,8 @@ def _save(path, info):
 
 def _prepare(path, root, workspace, state, doc_id=None, title=None, base=None):
     pdf = path.suffix.lower()==".pdf"
-    if path.is_symlink() or not path.is_file() or path.stat().st_size>(PDF_LIMIT if pdf else 4*1024**2):
-        raise ValueError("请指定普通 HTML (≤4 MiB) 或 PDF (≤200 MiB) 文件")
+    if path.is_symlink() or not path.is_file() or path.stat().st_size>(PDF_LIMIT if pdf else 10*1024**2):
+        raise ValueError("请指定普通 HTML (≤10 MiB) 或 PDF (≤200 MiB) 文件")
     try:
         rel=path.resolve().relative_to(root).as_posix()
     except ValueError:
@@ -75,6 +77,9 @@ def _prepare(path, root, workspace, state, doc_id=None, title=None, base=None):
     except ValueError as exc:
         reason = "HTML 文件为空" if not source.strip() else str(exc)
         raise ValueError(f"{rel} · {reason}") from None
+    files = {name:key for name,key,_ in resources.collect(path.parent, source)}
+    if files:
+        job['files'] = files
     return rel, job
 
 
@@ -117,7 +122,18 @@ def project(client,args):
                 results.append({'file':rel, **{k:v for k,v in job.items() if k!='html'}})
                 continue
             try:
-                receipt=client.publish_pdf(**job) if 'pdf' in job else client.call('publish_document',**job)
+                if 'pdf' in job:
+                    receipt = client.publish_pdf(**job)
+                elif job.get('files'):
+                    for name,key,data in resources.collect((root/rel).parent, job['html']):
+                        if job['files'][name] != key:
+                            raise ValueError(f'文件已变化：{name}')
+                        endpoint = '/api/agent/stage_resource'
+                        if not client.request(endpoint, {'digest':key})['present']:
+                            client.request(endpoint, {'digest':key, 'content':base64.b64encode(data).decode()})
+                    receipt = client.request('/api/agent/publish_bundle', job)
+                else:
+                    receipt=client.call('publish_document',**job)
             except Conflict:
                 raise Conflict(f"{rel} 与远端冲突。核实空间、ID、版本和原文再发布；未覆盖。") from None
             state.setdefault('documents',{})[ws+'/'+rel]={k:receipt[k] for k in ('id','version','title','sha256')}
@@ -126,8 +142,29 @@ def project(client,args):
         return {'workspace':ws,'mode':'publish' if execute else 'preview','documents':results}
 
 
+def update(client):
+    import subprocess
+    import tempfile
+    mime, manifest = client.request('/install/reviewhub.sha256')
+    if mime != 'text/plain' or not re.fullmatch(b'[a-f0-9]{64}', manifest):
+        raise ValueError('Invalid update manifest')
+    mime, package = client.request('/install/reviewhub.pyz')
+    if mime != 'application/octet-stream' or sha256(package).hexdigest().encode() != manifest:
+        raise ValueError('Update SHA-256 mismatch')
+    with tempfile.TemporaryDirectory() as directory:
+        path = Path(directory)/'reviewhub.pyz'
+        path.write_bytes(package)
+        from .client import HOME
+        for command, app in [('install', path), ('doctor', HOME/'reviewhub.pyz')]:
+            result = subprocess.run([sys.executable, '-I', str(app), command])
+            if result.returncode:
+                raise ValueError(f'Update failed: {command}')
+
+
 def run(args,client):
     cmd=args.cmd
+    if cmd=='update':
+        return update(client)
     if cmd=='install':
         from .setup_agent import install
         client.call('list_workspaces')
@@ -161,7 +198,7 @@ def run(args,client):
             target={'workspace':args.workspace,'doc_id':d['id']}
             versions=client.call('get_document',**target)['versions'] if args.history else [d['version']]
             for v in versions:
-                snap=client.call('pull_review',version=v,audio=args.audio,**target)
+                snap=client.pull(version=v,audio=args.audio,include_files=True,**target)
                 result.append({k:snap[k] for k in ('doc_id','version','recordings','failed','comments_json')})
         return {'workspace':args.workspace,'complete':not any(d['failed'] for d in result),'snapshots':result}
     if cmd=='ask':
@@ -182,6 +219,7 @@ def main():
     setup.add_argument('--target',choices=['auto','both','codex','agy','skill'],default='auto')
     setup.add_argument('--read-only',action='store_true')
     s.add_parser('mcp',help='启动本地 stdio MCP').add_argument('--read-only',action='store_true')
+    s.add_parser('update',help='从绑定的私网主机校验并更新客户端和 Skill')
     s.add_parser('doctor',help='检测 Tailscale 文档库与客户端')
     s.add_parser('where',help='查看此项目的工作区和已发布文件映射')
     call=s.add_parser('call',help='调用同名 MCP 工具，JSON 可用 - 从 stdin 读取')
@@ -199,7 +237,7 @@ def main():
     sync=s.add_parser('sync',help='预览 reviews/*/index.html；显式 --apply 才会发布')
     sync.add_argument('--workspace')
     sync.add_argument('--apply',action='store_true')
-    archive=s.add_parser('archive',help='下载一个工作区，默认所有文档最新版及全部原声')
+    archive=s.add_parser('archive',help='下载一个工作区，默认所有文档最新版、图片、附件及全部原声')
     archive.add_argument('workspace')
     archive.add_argument('--history',action='store_true')
     archive.add_argument('--audio',choices=['none','open','all'],default='all')

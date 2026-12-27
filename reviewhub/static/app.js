@@ -107,7 +107,7 @@ class GatewayError extends Error {
       tr('offline')));
   }
 }
-async function api(path, data, {audio = false, code, signal} = {}) {
+async function api(path, data, {binary = false, code, signal} = {}) {
   const headers = {};
   if (direct && (path === 'session' || path === 'logout')) throw new Error(tr('privateSession'));
   if (path === 'session') headers.Authorization = 'Bearer ' + code;
@@ -123,7 +123,7 @@ async function api(path, data, {audio = false, code, signal} = {}) {
   let r;
   try {
     r = await fetch('/api/' + path, init);
-    if (r.ok) return audio ? await r.blob() : await r.json();
+    if (r.ok) return binary ? await r.blob() : await r.json();
   } catch (err) {
     if (direct) throw new GatewayError();
     throw new Error(tr('noConnection'));
@@ -192,6 +192,22 @@ function jump(value, item) {
 }
 window.addEventListener('message', e => {
   if (!doc || e.source !== frame.contentWindow || e.origin !== 'null') return;
+  if (direct && e.data?.type === 'skillDownload') {
+    const link = document.createElement('a');
+    link.href = '/install/reviewhub-skill.zip';
+    link.download = 'reviewhub-skill.zip';
+    link.click();
+    return;
+  }
+  if (e.data?.type === 'download' && Number.isInteger(e.data.index)) {
+    const file = doc.files?.[e.data.index];
+    if (!file?.path.startsWith('attachments/')) return;
+    const link = document.createElement('a');
+    link.href = "/api/" + fileURL(doc,file);
+    link.download = file.path.split('/').pop();
+    link.click();
+    return;
+  }
   if (e.data?.type === 'thread' && !busy && doc?.comments.some(c=>c.id===e.data.id)) {
     $('main').classList.remove('focus');
     $('#panelBtn').setAttribute('aria-pressed','false');
@@ -205,6 +221,7 @@ window.addEventListener('message', e => {
   }
   if (e.data?.type === 'outline' && Array.isArray(e.data.titles)) {
     frame.contentWindow.postMessage({type:'size',large:$('#fontBtn').getAttribute('aria-pressed')==='true'}, '*');
+    loadImages(doc, frame);
     markQuotes();
     toc.replaceChildren(articleWorkspace());
     [tr('backToTop'),...e.data.titles.slice(0,100)].forEach((label,n)=>{
@@ -466,6 +483,23 @@ $('#retry').onclick = () => {
   if (workspace && !catalog.some(d => spaceFor(d).id === workspace)) return selectSpace('');
   searchLibrary();
 };
+function fileURL(article,file) {
+  return 'docs/'+article.id+'/files/'+article.version+'/'+file.digest;
+}
+
+async function loadImages(article, target) {
+  for (const [index,file] of (article.files || []).entries()) {
+    if (!file.path.startsWith('assets/')) continue;
+    if (frame !== target) return;
+    try {
+      const blob = await api(fileURL(article,file), null, {binary:true});
+      if (frame === target) target.contentWindow.postMessage({type:'image',index,blob}, '*');
+    } catch {
+      if (frame === target) toast(file.path+' ⚠');
+    }
+  }
+}
+
 // A newly mounted iframe avoids adding a hidden history entry for each revision.
 function mountFrame(html) {
   pdfReader?.close();
@@ -633,7 +667,7 @@ function date(s) {
 async function playback(id, button) {
   button.disabled = true;
   try {
-    const blob = await api('audio/' + encodeURIComponent(id), null, {audio:true});
+    const blob = await api('audio/' + encodeURIComponent(id), null, {binary:true});
     if (!button.isConnected) return;
     const player = el('audio');
     player.controls = true;

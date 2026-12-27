@@ -46,7 +46,7 @@ export function reader(root,doc,api,select,update,toast) {
   document.addEventListener('reviewhub-language',labels,{signal:controller.signal});
   const task = open(size,chunk,async start => {
     const blob = await api('docs/'+doc.id+'/pdf/'+doc.version+'/'+start/chunk,null,
-      {audio:true,signal:controller.signal});
+      {binary:true,signal:controller.signal});
     return blob.arrayBuffer();
   },err=>{if (!controller.signal.aborted) toast(err.message);});
   let number=1, zoom=1, generation=0, layer, comments=doc.comments, rendering;

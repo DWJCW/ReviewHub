@@ -9,6 +9,7 @@ import os
 import re
 import tempfile
 
+from . import resources
 from .agent_mcp import _tools
 from .mcp import _validate
 from .native import _to_wav
@@ -55,6 +56,8 @@ def _request(path, payload=None):
         headers['Content-Type'] = 'application/json'
         body = json.dumps(payload,ensure_ascii=False,allow_nan=False).encode()
     limit = MAX if payload is None else 64*1024**2
+    if payload is None and path.startswith('/api/docs/') and '/files/' in path:
+        limit = resources.MAX_FILE
     try:
         # Direct TLS only: do not follow redirects or inherit HTTP proxy credentials.
         with closing(HTTPSConnection(HOST,timeout=35)) as conn:
@@ -209,7 +212,22 @@ class Client:
             raise ValueError("快照归属、版本或摘要有误")
         return doc
 
-    def _pull(self, workspace, doc_id, version=None, audio='open'):
+    def _archive_file(self, parent, doc, item):
+        digest, size = item['digest'], item['size']
+        if (not isinstance(digest, str) or not re.fullmatch('[a-f0-9]{64}', digest)
+                or type(size) is not int or not 0 < size <= resources.MAX_FILE):
+            raise ValueError("Invalid resource metadata")
+        # Remote names are metadata only. Never unpack or execute a download.
+        target = folder(parent/'files') / (digest + '.bin')
+        if not _valid_cached(target, size, digest):
+            mime, raw = self.request(f"/api/docs/{doc['id']}/files/{doc['version']}/{digest}")
+            if (mime != 'application/octet-stream' or len(raw) != size
+                    or sha256(raw).hexdigest() != digest):
+                raise ValueError("Resource verification failed")
+            write(target, raw)
+        return str(target)
+
+    def pull(self, workspace, doc_id, version=None, audio='open', *, include_files=False):
         doc = self.snapshot(workspace,doc_id,version)
         parent = self._dir(workspace,doc_id,doc['version'])
         source = parent/'source.html.txt'
@@ -227,6 +245,15 @@ class Client:
                     paths[c['id']] = clip['path']
                 except (OSError,KeyError,ValueError) as exc:
                     errors.append({'comment_id':c['id'],'error':str(exc)[:180]})
+        file_errors = []
+        if include_files and doc.get('files'):
+            doc['local_files'] = {}
+            for item in doc['files']:
+                try:
+                    doc['local_files'][item['path']] = self._archive_file(parent, doc, item)
+                except (OSError, KeyError, ValueError) as exc:
+                    file_errors.append({'path': item.get('path'), 'error': str(exc)[:180]})
+            doc['file_errors'] = file_errors
         doc['local_audio'] = paths
         metadata = json.dumps(doc,ensure_ascii=False,indent=2)
         snapshot = folder(parent/('review-'+sha256(metadata.encode()).hexdigest()[:20]))
@@ -236,7 +263,8 @@ class Client:
                     latest_version=doc['versions'][-1],source=str(source),
                     comments_json=str(snapshot/'comments.json'),comments_md=str(snapshot/'comments.md'),
                     threads=len(doc['comments']),recordings=len(clips),cached=sum(c['cached'] for c in clips),
-                    audio=clips[:20],audio_errors=errors[:20],failed=len(errors),complete=not errors,
+                    audio=clips[:20],audio_errors=errors[:20],file_errors=file_errors[:20],
+                    failed=len(errors)+len(file_errors),complete=not errors and not file_errors,
                     url=ORIGIN+'/?doc='+doc_id)
 
     def call(self, tool, **kwargs):
@@ -244,7 +272,7 @@ class Client:
             raise ValueError("Unknown tool")
         _validate(TOOLS[tool]['inputSchema'],kwargs)
         if tool=='pull_review':
-            return self._pull(**kwargs)
+            return self.pull(**kwargs)
         if tool!='fetch_audio':
             return self.request('/api/agent/'+tool,kwargs)
         native=kwargs.pop('native',False)

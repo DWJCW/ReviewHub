@@ -31,8 +31,11 @@
 <p data-text="requirements">You need macOS or Linux, Python 3.11 or later, and curl. The installer verifies the download, installs the client and Skill in your home directory, and registers a local stdio MCP server with Codex and agy if detected. It backs up configurations before changing them. Installation does not upload files or send recordings to a model.</p>
 <div class="bar"><span data-text="terminal">Terminal</span><button type="button" data-copy="command" data-text="copyCommand" aria-live="polite">Copy command</button></div>
 <pre id="command">@COMMAND@</pre>
-<p class="note links"><a href="/install/reviewhub.pyz" data-text="download">Download reviewhub.pyz</a><a href="/install/skill" data-text="skill">Read the Skill</a></p>
+<p class="note links"><a href="/install/reviewhub.pyz" data-text="download">Download reviewhub.pyz</a><a href="/install/reviewhub-skill.zip" data-text="skillZip">Download Skill (.zip)</a><a href="/install/skill" data-text="skill">Read the Skill</a></p>
 <p class="note"><span data-text="readonlyStart">For read-only access, change </span><code>install</code><span data-text="readonlyMiddle"> to </span><code>install --read-only</code><span data-text="readonlyEnd"> in the command above.</span></p>
+<h2 data-text="upgrade">Update an existing device</h2>
+<p data-text="updateHint">Ask your agent to “Update ReviewHub”. Older clients can rerun the installation command above. The ZIP contains only the Skill. Extract it into your skills directory for manual use.</p>
+<pre>python3 -I "$HOME/.local/share/reviewhub-agent/reviewhub.pyz" update</pre>
 <div class="note" data-text="digest">Package SHA-256</div>
 <code>@HASH@</code>
 </section>

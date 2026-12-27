@@ -47,3 +47,10 @@ th{background:#f5f7fb}hr{border:none;border-top:1px solid var(--rule);margin:2em
 .network div:not(:last-child):after{content:"→";position:absolute;width:34px;right:-35px;top:50%;transform:translateY(-50%);font:22px Georgia;color:#7285c0}
 .network div:nth-child(2):after{content:"←"}
 @media(max-width:660px){.network{grid-template-columns:1fr;gap:26px}.network div{padding:10px}.network div:not(:last-child):after{top:auto;bottom:-25px;left:50%;transform:translateX(-50%) rotate(90deg)}}
+
+button:is([data-download],[data-skill]) {
+  display:block; max-width:100%; margin:.8em 0; padding:.7em 1em;
+  font:inherit; color:#135e57; background:#edf8f5; border:1px solid #a4cec4;
+  border-radius:.5em; cursor:pointer; overflow-wrap:anywhere; text-align:left;
+}
+button:is([data-download],[data-skill]):hover { background:#d8eee8 }
