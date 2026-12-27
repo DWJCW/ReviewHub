@@ -56,6 +56,7 @@ class QuestionTests(unittest.IsolatedAsyncioTestCase):
         store = self.app.store
         store.comment('test',1,{},'hidden other thread','edit')
         item=store.comment('test',1,{},'listen','question',('audio/mpeg',b'ID3demo'))
+        item=store.edit_comment('test',1,item['id'],'listen',0,[],[('audio/mpeg',b'ID3more')],'more')
         files=[]
         async def check(provider, cwd, inputs, timeout, executable):
             self.assertEqual(provider,'codex')
@@ -63,6 +64,7 @@ class QuestionTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(inputs[1]['type'],'localAudio')
             p=Path(inputs[1]['path'])
             files.append(p)
+            self.assertEqual(Path(inputs[2]['path']).read_bytes(),b'ID3more')
             self.assertEqual(p.read_bytes(),b'ID3demo')
             self.assertEqual(p.stat().st_mode & 0o777,0o400)
             return 'NO_AUDIO'

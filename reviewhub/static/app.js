@@ -848,6 +848,7 @@ async function playback(id, button) {
   try {
     const blob = await api('audio/' + encodeURIComponent(id), null, {binary:true});
     if (!button.isConnected) return;
+    if (requesting || recorder) { button.disabled = false; return; }
     const player = el('audio');
     player.controls = true;
     player.src = URL.createObjectURL(blob);
@@ -1216,9 +1217,14 @@ async function mutate(endpoint, payload, onSuccess) {
   } finally { lock(false); }
 }
 
-const limit = 8 * 1024 * 1024;
+const maxClips = 8, MiB = 1024 * 1024, limit = 8 * MiB;
 const types = {mp3:'audio/mpeg',wav:'audio/wav',m4a:'audio/mp4',mp4:'audio/mp4',ogg:'audio/ogg',webm:'audio/webm'};
 const sound = $('#sound'), editDialog = $('#editDialog');
+document.addEventListener('play',e => {
+  if (e.target.matches('audio')) {
+    for (const player of document.querySelectorAll('audio')) if (player !== e.target) player.pause();
+  }
+},true);
 const totalBytes = values => values.reduce((size,c) => size+c.size,0);
 function controls() {
   const recording = requesting || !!recorder;
@@ -1229,7 +1235,7 @@ function controls() {
   if (!recorder) $('#record span').textContent = requesting ? tr('permission') : clips.length ? tr('addRecording') : tr('record');
   $('#submit span').textContent = tr(editing ? 'save' : 'submit');
   $('#clipInfo').hidden = !clips.length;
-  $('#clipInfo').textContent = tr('clipInfo',{n:clips.length,size:(totalBytes(clips)/limit*8).toFixed(2)});
+  $('#clipInfo').textContent = tr('clipInfo',{n:clips.length,size:(totalBytes(clips)/MiB).toFixed(2)});
 }
 function showClips(values) {
   for (const player of sound.querySelectorAll('audio')) {
@@ -1300,7 +1306,7 @@ function resetComposer() {
   $('#composerError').textContent = '';
 }
 function attach(values) {
-  if (clips.length + values.length > 8 || totalBytes(clips)+totalBytes(values) > limit)
+  if (clips.length + values.length > maxClips || totalBytes(clips)+totalBytes(values) > limit)
     throw new Error(tr('clipLimit'));
   const additions = values.map(blob => {
     const mime = types[blob.name?.split('.').pop().toLowerCase()] || blob.type;
@@ -1366,7 +1372,7 @@ record.onclick = async () => {
     return;
   }
   const available = limit-totalBytes(clips);
-  if (clips.length >= 8 || available <= 0) {
+  if (clips.length >= maxClips || available <= 0) {
     $('#composerError').textContent = tr('clipLimit');
     return;
   }

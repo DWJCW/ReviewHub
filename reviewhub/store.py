@@ -28,7 +28,7 @@ def _single_attachment(db):
     return any(row["origin"] == "u" for row in db.execute("PRAGMA index_list(attachments)"))
 
 
-_ATTACHMENTS = """CREATE TABLE IF NOT EXISTS attachments (
+_ATTACHMENTS = """CREATE TABLE IF NOT EXISTS {table} (
     id TEXT PRIMARY KEY NOT NULL,
     comment_id TEXT NOT NULL REFERENCES comments(id),
     mime TEXT NOT NULL,
@@ -81,7 +81,7 @@ CREATE INDEX IF NOT EXISTS comments_revision ON comments(doc_id, version);
 CREATE TABLE IF NOT EXISTS deletion_marks (
     comment_id TEXT PRIMARY KEY NOT NULL REFERENCES comments(id) ON DELETE CASCADE
 );
-""" + _ATTACHMENTS + """
+""" + _ATTACHMENTS.format(table="attachments") + """
 CREATE TABLE IF NOT EXISTS attachment_digests (
     audio_id TEXT PRIMARY KEY NOT NULL REFERENCES attachments(id),
     sha256 TEXT NOT NULL
@@ -289,8 +289,7 @@ def _comments(db, doc_id, version, comment_id=None):
                          c.status,c.created_at,coalesce(e.seq,0) AS edit_id,e.created_at AS edited_at
                          FROM comments c LEFT JOIN deletion_marks m ON m.comment_id=c.id
                          LEFT JOIN events e ON e.seq=(SELECT max(seq) FROM events
-                             WHERE action='edit' AND result_id=c.id)
-                         """
+                             WHERE action='edit' AND result_id=c.id)"""
                       + where + " ORDER BY c.rowid", params)
     comments = {}
     for row in rows:
@@ -345,7 +344,7 @@ class Store:
                 db.execute("PRAGMA foreign_keys=OFF")
             db.executescript("BEGIN IMMEDIATE;\n" + _SCHEMA)
             if _single_attachment(db):
-                db.execute(_ATTACHMENTS.replace("attachments (", "new_attachments ("))
+                db.execute(_ATTACHMENTS.format(table="new_attachments"))
                 db.execute("INSERT INTO new_attachments SELECT * FROM attachments ORDER BY rowid")
                 db.execute("DROP TABLE attachments")
                 db.execute("ALTER TABLE new_attachments RENAME TO attachments")

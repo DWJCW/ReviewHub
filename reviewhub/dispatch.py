@@ -10,7 +10,7 @@ import shutil
 import signal
 import tempfile
 
-from .native import build_packet
+from .native import _packet
 
 
 _MODELS = {name: os.environ.get("REVIEWHUB_"+name.upper()+"_MODEL") or None
@@ -39,8 +39,7 @@ def _open(store, doc_id, version, comment_id):
 
 def _inputs(store, doc, item, provider, cwd, convert):
     if item["audio"]:
-        params = build_packet(store, doc["id"], doc["version"], item["id"],
-                              provider, convert=convert)["params"]
+        params = _packet(store, doc, item, provider, convert)["params"]
         if provider == "agy":
             return params["prompt"]
         blocks = [params["input"][0]]

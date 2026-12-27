@@ -61,6 +61,11 @@ def build_packet(store, doc_id, version, comment_id, provider, *, convert=False)
     item = next((c for c in doc["comments"] if c["id"] == comment_id), None)
     if item is None:
         raise KeyError("指定版本下没有这条批注")
+    return _packet(store, doc, item, provider, convert)
+
+
+def _packet(store, doc, item, provider, convert):
+    version = doc["version"]
     if not item["audio"]:
         raise ValueError("该批注没有录音")
     blocks = []

@@ -113,6 +113,43 @@ class TestHub(unittest.TestCase):
             self.assertEqual(self.request(path,invalid)[0],400)
         self.assertEqual(self.request(path,data,**{"Content-Type":"text/plain"})[0],400)
 
+    def test_edit_recordings_in_place(self):
+        root = "/api/docs/hello/"
+        def clip(value):
+            return {"mime": "audio/ogg", "data": base64.b64encode(b"OggS"+value).decode()}
+
+        post = dict(version=1, tag="question", body="a", request_id="multi",
+                    recordings=[clip(b"1"), clip(b"2")])
+        code, item = self.request(root+"comments", post)
+        self.assertEqual(code, 200)
+        first, second = item["recordings"]
+        self.assertEqual(item["audio"], first)
+        ref = dict(version=1, comment_id=item["id"])
+        edit = dict(ref, request_id="change", body="  b  ", expected_edit=0,
+                    remove=[first["id"]], recordings=[clip(b"3")])
+        self.assertEqual(self.request(root+"edit", edit, Cookie="")[0], 401)
+        self.assertEqual(self.request(root+"edit", edit, Origin="null")[0], 403)
+        self.assertEqual(self.request(root+"edit", dict(edit, version=2))[0], 404)
+        for bad in (dict(edit, tag="edit"), dict(edit, expected_edit=False), dict(edit, remove=None),
+                    dict(edit, recordings=[{}]), dict(edit, recordings=None), dict(edit, request_id="")):
+            self.assertEqual(self.request(root+"edit", bad)[0], 400)
+        self.assertEqual(self.request(root+"edit", dict(edit, remove=["foreign"]))[0], 409)
+        self.assertEqual(self.request("/api/audio/"+first["id"])[0], 200)
+        status, result = self.request(root+"edit", edit)
+        self.assertEqual(status, 200)
+        self.assertEqual(self.request(root+"edit", edit), (200, result))
+        self.assertEqual(self.request(root+"edit", dict(edit, body="another"))[0], 409)
+        self.assertEqual(self.request(root+"edit", dict(edit, request_id="stale"))[0], 409)
+        self.assertEqual((result["id"], result["body"], result["audio"]), (item["id"], "b", second))
+        self.assertEqual(self.request("/api/audio/"+first["id"])[0], 404)
+        self.assertEqual([self.store.audio(a["id"])[1] for a in result["recordings"]],
+                         [b"OggS2", b"OggS3"])
+        delete = dict(ref, expected_last_reply=None)
+        self.assertEqual(self.request(root+"delete", delete)[0], 409)
+        self.assertEqual(self.request(root+"delete", dict(delete, expected_edit=result["edit_id"]))[0], 200)
+        for a in result["recordings"]:
+            self.assertEqual(self.request("/api/audio/"+a["id"])[0], 404)
+
     def test_voice_and_thread_and_consistent_snapshot(self):
         root = "/api/docs/hello/"
         data = "UklGRgAAAABXQVZF"

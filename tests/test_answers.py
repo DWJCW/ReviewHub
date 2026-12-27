@@ -47,6 +47,17 @@ class AnswerTests(unittest.TestCase):
             time.sleep(0.002)
         self.fail("queue never finished")
 
+    def test_edit_during_generation_does_not_publish_stale_answer(self):
+        queue = Answers(self.store, self.slow)
+        first = queue.submit(*self.target, "old")
+        self.assertTrue(self.entered.wait(3))
+        self.store.edit_comment("doc", 1, self.question, "changed", 0, [], [], "edit")
+        second = queue.submit(*self.target, "new")
+        self.resume.set()
+        self.wait(queue, first, "failed")
+        self.wait(queue, second)
+        self.assertEqual(len(self.store.get("doc")["comments"][0]["replies"]), 1)
+
     def test_validate_without_generating(self):
         fn = Mock()
         q = Answers(self.store, fn)
