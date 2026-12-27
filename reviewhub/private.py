@@ -123,6 +123,10 @@ def run_private(store):
                       verify_peer=lambda client, server: owns_connection(proc, client, server))
         if os.environ.get("REVIEWHUB_ANSWERS") == "1":
             app.answers = Answers(store, lambda doc, item: generate(store, doc, item))
+        if os.environ.get("REVIEWHUB_PREVIEWS") == "1":
+            from .previews import setup
+            setup(store)
+            app.voice_previews = True
         config = uvicorn.Config(app, proxy_headers=False, access_log=False, server_header=False,
                                 ws="none", http="h11", lifespan="off", log_level="warning",
                                 limit_concurrency=24, timeout_keep_alive=5, timeout_graceful_shutdown=5)

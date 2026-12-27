@@ -14,8 +14,9 @@ async function answerTest(browser) {
   const now = new Date().toISOString();
   const info = {id:'sample',title:'测试问题',version:1,workspace:'research',open_count:3,updated_at:now};
   const question = {id:'q1',body:'如何核对？',status:'open',tag:'question',replies:[],created_at:now};
-  const comments = [question,{...question,id:'q2',tag:'edit',body:'文档库'},{...question,id:'q3',status:'resolved'},
+  const comments = [question,{...question,id:'q2',tag:'edit',body:'文档库',audio:{id:'voice1',size:1000}},{...question,id:'q3',status:'resolved'},
     {...question,id:'q4',replies:[{id:'r1',author:'agent',body:'已回答',created_at:now}]}];
+  let previewCalls = 0;
   const job = n => String(n).padStart(32,'0');
   await page.route('**/*', async route => {
     const request = route.request(), url = new URL(request.url());
@@ -23,7 +24,9 @@ async function answerTest(browser) {
     const p = url.pathname;
     if (['/','/app.js','/i18n.js','/app.css'].includes(p))
       return route.fulfill({path:path.join(__dirname,'..','reviewhub','static',p==='/'?'index.html':p.slice(1))});
-    if (p==='/api/docs') return send({documents:[info],remote:true,answers:true,workspaces:[{id:'research',name:'测试',doc_count:1,open_count:3}]});
+    if (p==='/api/docs') return send({documents:[info],remote:true,answers:true,voice_previews:true,workspaces:[{id:'research',name:'测试',doc_count:1,open_count:3}]});
+    if (p==='/api/docs/sample/previews/1') return send({voice1:++previewCalls===1 ?
+      {pending:true} : {text:'<b>ReviewHub</b> 中文语音 test '.repeat(18),seconds:65}});
     if (p==='/api/docs/sample') {
       const version = Number(url.searchParams.get('version') || 1);
       return send({...info,version,versions:[1,2],frame:'<p>测试</p>',comments:version===1 ? comments : []});
@@ -55,6 +58,15 @@ async function answerTest(browser) {
     assert.equal(await page.inputValue('#language'),'de');
     assert.equal(await ask.innerText(),'KI fragen');
     assert.equal(await page.locator('article[data-id=q2] p').innerText(),'文档库');
+    const voice = page.locator('[data-voice=voice1]');
+    await voice.locator('.voiceText').waitFor();
+    assert.equal(await voice.locator('b').count(),0);
+    assert.match(await page.locator('.listen').innerText(),/1:05/);
+    const more = voice.locator('button');
+    await more.click();
+    assert.equal(await more.getAttribute('aria-expanded'),'true');
+    await more.click();
+    assert.equal(await more.getAttribute('aria-expanded'),'false');
     for (const lang of ['en','zh-CN','de']) {
       await page.selectOption('#language',lang);
       for (const width of [320,360,390]) {

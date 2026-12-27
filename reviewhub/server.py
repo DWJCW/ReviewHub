@@ -188,8 +188,12 @@ class Handler(BaseHTTPRequestHandler):
         if not post:
             if answers and (job := re.fullmatch(r"/api/answers/([a-f0-9]{32})", self.path)):
                 return self._send(200, answers.get(job[1]))
+            voice = remote and not h.get_all("X-ReviewHub-Agent") and getattr(self.server, "voice_previews", False)
+            if voice and (m := re.fullmatch(DOC + r"/previews/([1-9][0-9]{0,8})", self.path)):
+                from .previews import previews
+                return self._send(200, previews(store, m[1], int(m[2])))
             if self.path == "/api/docs":
-                return self._send(200, {"documents": store.list_docs(), "remote": remote,
+                return self._send(200, {"documents": store.list_docs(), "remote": remote, "voice_previews": voice,
                                         "workspaces": store.list_workspaces(), "answers": bool(answers)})
             if m := re.fullmatch(DOC + r"(?:\?version=([1-9][0-9]{0,8}))?", self.path):
                 doc = store.get(m[1], int(m[2]) if m[2] else None)

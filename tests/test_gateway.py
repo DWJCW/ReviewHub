@@ -71,6 +71,22 @@ class GatewayTests(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn(b"set-cookie", res)
         return start["status"], res, final["body"]
 
+    async def test_reader_previews_opt_in(self):
+        from reviewhub import previews
+        store = self.app.store
+        c = store.comment('test',1,{},'','edit',audio=('audio/webm',b'\x1aE\xdf\xa3test'))
+        previews.setup(store)
+        previews.process(store,previews.pending(store,0),lambda *a: ('only-reader',2),0)
+        path = '/api/docs/test/previews/1'
+        self.assertEqual((await self.call(path))[0],404)
+        self.app.voice_previews = True
+        self.assertEqual((await self.call(path,headers={b'tailscale-user-login':None}))[0],403)
+        self.assertEqual(json.loads((await self.call(path))[2])[c['audio']['id']]['text'],'only-reader')
+        self.assertNotIn(b'only-reader',(await self.call('/api/docs/test'))[2])
+        agent = {b'x-reviewhub-agent': b'1'}
+        self.assertEqual((await self.call(path,headers=agent))[0],404)
+        self.assertEqual((await self.call('/api/agent/previews','POST',(b'{}',),agent))[0],404)
+
     async def test_direct_owner_no_cookie(self):
         for headers in ({}, {b"cookie": b"__Host-rh=expired"}, {b"authorization": b"Bearer stale"}):
             status, response, data = await self.call(headers=headers)
