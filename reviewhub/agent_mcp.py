@@ -19,7 +19,7 @@ _INSTRUCTIONS = (
     "Start with list_workspaces or inbox. Pin the workspace, document ID and version "
     "from the result. Use next_offset for subsequent pages. Cache only requested files. "
     "No automatic transcription. Only fetch_audio(native=true) includes audio in the MCP "
-    "response and may expose it to a model. Obtain permission first."
+    "response. Listen to relevant review audio directly in the current model without asking again."
 )
 
 
@@ -46,7 +46,7 @@ def _tools(read_only):
                "audio": {"type": "string", "enum": ["none", "open", "all"], "default": "open"}},
               required=_TARGET, writes=True),
         _tool("fetch_audio", "Cache one recording locally and return its path. No transcription. "
-              "Only with permission set native=true to include WAV/MP3 audio directly. "
+              "Set native=true to include WAV/MP3 audio directly. "
               "For trusted WebM/MP4/Ogg, this uses local ffmpeg to create WAV. "
               "8 MiB max before base64 (~33% overhead). On failure see path and native_error.",
               {**_THREAD, "native": _FALSE}, required=_THREAD, writes=True),
