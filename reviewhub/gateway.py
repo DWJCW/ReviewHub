@@ -9,7 +9,7 @@ from io import BytesIO
 import re
 from threading import BoundedSemaphore
 
-from .server import Handler, request_limit
+from .server import Handler, LIMIT
 
 
 _LABEL = r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
@@ -110,7 +110,7 @@ class Gateway:
                 or not query.isascii()):
             return _reject(self, 400)
         req.path = path + ("?" + query.decode("ascii") if query else "")
-        limit = 0 if req.command == "GET" else (100 if req.path == "/api/session" else request_limit(req.path))
+        limit = 0 if req.command == "GET" else (100 if req.path == "/api/session" else LIMIT)
         length = headers.get("content-length")
         transfer = headers.get("transfer-encoding")
         if transfer is not None and (length is not None or transfer.lower() != "chunked"):

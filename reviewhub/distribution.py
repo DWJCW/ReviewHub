@@ -10,7 +10,7 @@ from .gateway import _HOST
 
 BASE = Path(__file__).resolve().parent.parent
 FILES = ['reviewhub/'+name+'.py' for name in ('__init__','client','agent_cli','agent_mcp',
-         'resources','mcp','store','native','dispatch','setup_agent')] + ['LICENSE','skill/SKILL.md','skill/agents/openai.yaml']
+         'mcp','store','native','dispatch','setup_agent')] + ['LICENSE','skill/SKILL.md','skill/agents/openai.yaml']
 
 
 def _host(origin):
@@ -49,19 +49,9 @@ def payload(page, origin):
     if page == '/install/skill':
         return _render('skill/SKILL.md', host),'text/plain; charset=utf-8'
     blob=package(origin)
-    if page == '/install/reviewhub-skill.zip':
-        data = BytesIO()
-        with zipfile.ZipFile(BytesIO(blob)) as app, zipfile.ZipFile(data, 'w') as archive:
-            for name in FILES:
-                if name.startswith('skill/'):
-                    entry = zipfile.ZipInfo('reviewhub/' + name.removeprefix('skill/'))
-                    archive.writestr(entry, app.read(name), compress_type=zipfile.ZIP_DEFLATED)
-        return data.getvalue(), 'application/zip'
     if page == '/install/reviewhub.pyz':
         return blob,'application/octet-stream'
     digest=sha256(blob).hexdigest()
-    if page == '/install/reviewhub.sha256':
-        return digest.encode(), 'text/plain; charset=utf-8'
     command=f'''(
   set -eu
   d="$(mktemp -d)"

@@ -34,16 +34,7 @@ python3 -m reviewhub publish field-notes revised.html --title "田野笔记" --b
 
 刷新后可在阅读页切换版本。`--base 1` 表示基于第一版修订，若已有更新版本，发布会提示冲突。每版单独保留批注。
 
-支持单个 UTF-8 HTML 文件，最大 10 MiB。阅读器保存原文件，展示时保留标题、列表、表格、折叠区和内嵌 PNG、JPEG、WebP 图片，过滤脚本、自定义样式和外部资源。[PDF 审阅进展见 #1](https://github.com/DWJCW/ReviewHub/issues/1)。
-
-发布图片时优先把 PNG、JPEG、WebP 放到 HTML 同级的 `assets/`。ZIP 等下载文件放在 `attachments/`。只收集显式引用的文件，文件名可用中英文、数字、空格、短横线、下划线、括号和点。禁止符号链接和上级路径。HTML 以外的文件单个最大 16 MiB，合计最大 100 MiB，最多 200 个。
-
-```html
-<img src="assets/chart.png" alt="实验结果">
-<a href="attachments/example.zip" download>示例文件</a>
-```
-
-用 `rh sync` 预览清单，或直接执行 `rh publish reviews/report/index.html`。文件按 SHA-256 去重，修改附件会创建新版本。仅下载可信附件。私网安装页提供独立的官方 Skill ZIP。对 Agent 说“更新 ReviewHub”或运行 `rh update` 同步客户端和技能，旧客户端请重跑安装页命令。
+支持单个 UTF-8 HTML 文件，最大 4 MiB。阅读器保存原文件，展示时保留标题、列表、表格、折叠区和内嵌 PNG、JPEG、WebP 图片，过滤脚本、自定义样式和外部资源。[PDF 审阅进展见 #1](https://github.com/DWJCW/ReviewHub/issues/1)。
 
 ## 接入 Agent
 
