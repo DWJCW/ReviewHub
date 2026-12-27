@@ -1,5 +1,18 @@
 (() => {
   "use strict";
+  document.addEventListener('click', event => {
+    if (event.isTrusted && event.target.closest('button[data-skill]'))
+      parent.postMessage({type:'skillDownload'}, '*');
+    const button = event.target.closest('button[data-download]');
+    if (button && event.isTrusted)
+      parent.postMessage({type:'download', index:Number(button.dataset.download)}, '*');
+  });
+  addEventListener('message', event => {
+    if (event.source !== parent || event.data?.type !== 'image' || !Number.isInteger(event.data.index)) return;
+    const url = URL.createObjectURL(event.data.blob);
+    for (const img of document.querySelectorAll('img[data-image="' + event.data.index + '"]'))
+      img.src = url;
+  });
   let timer;
   function report() {
     const selection = getSelection();

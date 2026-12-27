@@ -11,16 +11,16 @@ from .store import Store, Conflict
 
 def read_html(path):
     if path == Path("-"):
-        data = sys.stdin.buffer.read(4 * 1024 * 1024 + 1)
-        if len(data) > 4 * 1024 * 1024:
-            raise ValueError("HTML 文件超过 4 MiB")
+        data = sys.stdin.buffer.read(10 * 1024 * 1024 + 1)
+        if len(data) > 10 * 1024 * 1024:
+            raise ValueError("HTML 文件超过 10 MiB")
         return data.decode("utf-8-sig")
     with path.open('rb') as f:
         if not stat.S_ISREG(os.fstat(f.fileno()).st_mode):
             raise ValueError("需要普通 HTML 文件")
-        data = f.read(4 * 1024 * 1024 + 1)
-    if len(data) > 4 * 1024 * 1024:
-        raise ValueError("HTML 文件超过 4 MiB")
+        data = f.read(10 * 1024 * 1024 + 1)
+    if len(data) > 10 * 1024 * 1024:
+        raise ValueError("HTML 文件超过 10 MiB")
     return data.decode("utf-8-sig")
 
 
@@ -145,7 +145,14 @@ def main():
         path = Path(__file__).resolve().parents[1] / "examples" / "review.html"
         result = store.publish("first-review", "一次批注如何回到 Agent", read_html(path), 0)
     elif args.action == "publish":
-        result = store.publish(args.doc_id, args.title, read_html(args.file), args.base)
+        from .resources import collect
+        html = read_html(args.file)
+        files = {}
+        if args.file != Path("-"):
+            for name, digest, data in collect(args.file.parent, html):
+                store.stage(digest, data)
+                files[name] = digest
+        result = store.publish(args.doc_id, args.title, html, args.base, files=files)
     else:
         result = store.list_docs()
     print(json.dumps(result, ensure_ascii=False, indent=2))

@@ -61,7 +61,7 @@ def _tools(read_only):
                   {**_THREAD, "body": {**STRING, "maxLength": 16000},
                    "request_id": {**STRING, "pattern": "^[!-~]{1,128}$"}},
                   required=(*_THREAD, "body"), writes=True),
-            _tool("publish_document", "Publish a complete UTF-8 HTML string (4 MiB max). "
+            _tool("publish_document", "Publish a complete UTF-8 HTML string (10 MiB max). For assets/ or attachments/ use the project CLI rh publish. "
                   "Set base_version to 0 for a new document or its current version for an update. "
                   "On conflict, review the latest revision first.",
                   {**_TARGET, "title": {**STRING, "maxLength": 160},
@@ -90,8 +90,8 @@ def serve(client, read_only=False):
     def invoke(name, args):
         if name == "list_comments" and "reply_offset" in args and "comment_id" not in args:
             raise ValueError("reply_offset requires comment_id")
-        if name == "publish_document" and len(args["html"].encode()) > 4 * 1024**2:
-            raise ValueError("HTML exceeds 4 MiB")
+        if name == "publish_document" and len(args["html"].encode()) > 10 * 1024**2:
+            raise ValueError("HTML exceeds 10 MiB")
         payload = dict(client.call(name, **args))
         block = payload.pop("_audio", None)
         if name != "fetch_audio" or not args.get("native"):

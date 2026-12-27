@@ -27,7 +27,9 @@ _CLASSES = set("doc-hero doc-hero-kicker doc-hero-sub section-kicker callout cal
 
 
 class Reader(HTMLParser):
-    def __init__(self):
+    def __init__(self, files=(), private=False):
+        self.private = private
+        self.files = {item['path']: (i,item) for i,item in enumerate(files)}
         super().__init__()
         self.output = []
         self.skip = []
@@ -42,6 +44,15 @@ class Reader(HTMLParser):
             self.skip.clear()
         if tag in _SKIP:
             self.skip.append(tag)
+        if not self.skip and tag == "a":
+            data = dict(attrs)
+            path = data.get("href") or ""
+            if "download" in data and path == "/install/reviewhub-skill.zip" and self.private:
+                self.output.append('<button type="button" data-skill>↓ reviewhub-skill.zip</button> ')
+            if "download" in data and path.startswith("attachments/") and path in self.files:
+                index, item = self.files[path]
+                self.output.append(f'<button type="button" data-download="{index}">'
+                                   f'↓ {escape(path.split("/")[-1])} · {item["size"]:,} B</button> ')
         if self.skip or tag not in _TAGS:
             return
         data = dict(attrs)
@@ -55,6 +66,10 @@ class Reader(HTMLParser):
         if tag == "img":
             src = data.get("src") or ""
             alt = escape((data.get("alt") or "图像")[:250])
+            if src.startswith("assets/") and src in self.files:
+                index, _ = self.files[src]
+                self.output.append(f'<img{attr} data-image="{index}" alt="{alt}">')
+                return
             if not re.fullmatch(r"data:image/(?:png|jpeg|webp);base64,[a-zA-Z0-9+/]+=*", src):
                 self.output.append(f"<small>〔{alt} · 外部图片未载入〕</small>")
                 return
@@ -76,8 +91,8 @@ class Reader(HTMLParser):
             self.output.append(escape(data))
 
 
-def frame(html):
-    reader = Reader()
+def frame(html, files=(), *, private=False):
+    reader = Reader(files, private)
     try:
         reader.feed(html)
         reader.close()
@@ -85,7 +100,7 @@ def frame(html):
     except (ValueError, AssertionError, RecursionError):
         body = "<p>此文档结构过于复杂，无法安全预览。请简化 HTML 后发布新版本。</p>"
     csp = (f"default-src 'none'; script-src '{SCRIPT_HASH}'; style-src '{STYLE_HASH}'; "
-           "img-src data:; base-uri 'none'; form-action 'none'")
+           "img-src data: blob:; base-uri 'none'; form-action 'none'")
     return (f'<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">'
             f'<meta http-equiv="Content-Security-Policy" content="{csp}">'
             f'<style>{_STYLE}</style><script>{_SCRIPT}</script></head>'

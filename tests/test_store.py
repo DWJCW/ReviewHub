@@ -138,10 +138,10 @@ class StoreTests(unittest.TestCase):
         for bad_version in [False, True, 0.0, -1, "1", 2**80]:
             with self.assertRaises(ValueError):
                 s.publish("doc", "title", "html", bad_version)
-        for title, html in [(" ", "x"), ("a" * 161, "x"), ("a", ""), ("a", "界" * 1400000)]:
+        for title, html in [(" ", "x"), ("a" * 161, "x"), ("a", ""), ("a", "界" * 3500000)]:
             with self.assertRaises(ValueError):
                 s.publish("new", title, html, 0)
-        s.publish("A_1-" * 20, "a" * 160, "x" * (4 * 1024**2), 0)
+        s.publish("A_1-" * 20, "a" * 160, "x" * (10 * 1024**2), 0)
         for anchor, body, tag in [({}, "", "edit"), ({}, "  ", "edit"), ([], "a", "edit"),
                                   ({"exact": 1}, "a", "edit"), ({"other": ""}, "a", "edit"),
                                   ({}, "x" * 16001, "edit"), ({}, "a", "unknown")]:

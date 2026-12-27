@@ -135,7 +135,7 @@ class ProjectCLITests(unittest.TestCase):
     def test_reject_foreign_files_links_and_invalid_batch_before_upload(self):
         self.cli("bind", "default")
         self.file("reviews/a/index.html", "valid")
-        oversized = self.file("reviews/b/index.html", "x" * (4 * 1024**2 + 1))
+        oversized = self.file("reviews/b/index.html", "x" * (10 * 1024**2 + 1))
         other = self.file("../another/index.html", "private")
         link = self.project / "linked.html"
         link.symlink_to(other)
@@ -261,3 +261,52 @@ class ProjectCLITests(unittest.TestCase):
         self.assertTrue(result["complete"])
         self.assertEqual({d["doc_id"] for d in result["snapshots"]}, {f"d{i}" for i in range(101)})
         self.assertEqual([q["offset"] for p, q in self.requests if p.endswith("/list_documents")], [0, 100])
+
+    def test_attachment_only_revision_and_dedup(self):
+        self.cli('bind','default')
+        self.file('reviews/a/index.html','<a download href="attachments/data.zip">Download</a>')
+        resource = self.file('reviews/a/attachments/data.zip','one')
+        first, = self.cli('sync')['documents']
+        self.assertFalse(any(p.endswith('stage_resource') for p,_ in self.requests))
+        doc = first['doc_id']
+        for version, value in [(1,'one'),(1,'one'),(2,'two')]:
+            resource.write_text(value)
+            result, = self.cli('sync','--apply')['documents']
+            self.assertEqual(result['version'],version)
+        uploads = [q for p,q in self.requests if p.endswith('stage_resource') and 'content' in q]
+        self.assertEqual(len(uploads),2)
+        for version, value in [(1,b'one'),(2,b'two')]:
+            key = self.store.get(doc,version)['files'][0]['digest']
+            self.assertEqual(self.store.resource(doc,version,key),value)
+
+    def test_resource_validation(self):
+        from reviewhub.resources import collect
+        path = self.file('attachments/a.txt','text')
+        (path.parent/'link').symlink_to(path)
+        for name in ['../a','link','missing','/etc/passwd','.env','a%20b']:
+            with self.assertRaises(ValueError):
+                list(collect(self.project, f'<a download href="attachments/{name}">'))
+        self.file('assets/test.png','<script>')
+        with self.assertRaises(ValueError):
+            list(collect(self.project,'<img src="assets/test.png">'))
+        with self.assertRaises(ValueError):
+            self.store.stage('a'*64, b'wrong')
+        with self.assertRaises(ValueError):
+            self.store.publish('doc','a','<a download href="attachments/a.txt">',0)
+
+    def test_verified_update(self):
+        from hashlib import sha256
+        from unittest.mock import Mock
+        client = Mock()
+        for package in (b'wrong', b'ok'):
+            client.request.side_effect = [('text/plain',sha256(b'ok').hexdigest().encode()),
+                                          ('application/octet-stream',package)]
+            with patch('subprocess.run') as run:
+                run.return_value.returncode = 0
+                if package == b'wrong':
+                    with self.assertRaises(ValueError):
+                        agent_cli.update(client)
+                    run.assert_not_called()
+                else:
+                    agent_cli.update(client)
+                    self.assertEqual([c.args[0][-1] for c in run.call_args_list],['install','doctor'])
