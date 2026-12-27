@@ -1,32 +1,51 @@
-<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
-<title>接入 Agent · ReviewHub</title><meta name="viewport" content="width=device-width, initial-scale=1">
-<link rel="stylesheet" href="/install/style.css"><script src="/install/copy.js" defer></script></head>
-<body><header><div><a href="/"><svg width="24" height="24" viewBox="0 0 24 24" aria-hidden="true"><path d="M1 7 12 1 23 7 12 13Z" fill="#879ffc"/><path d="M1 9 12 15 23 9V14L12 20 1 14Z" fill="#4f6fe6"/><path d="M1 16 12 22 23 16V19L12 24 1 19Z" fill="#2644a9"/></svg>ReviewHub</a><a href="/">返回文档库 ↗</a></div></header>
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title data-text="title">Connect an agent · ReviewHub</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="stylesheet" href="/install/style.css">
+<script src="/install/copy.js" defer></script>
+</head>
+<body>
+<header><div>
+<a class="brand" href="/"><svg width="24" height="24" viewBox="0 0 24 24" aria-hidden="true"><path d="M1 7 12 1 23 7 12 13Z" fill="#879ffc"/><path d="M1 9 12 15 23 9V14L12 20 1 14Z" fill="#4f6fe6"/><path d="M1 16 12 22 23 16V19L12 24 1 19Z" fill="#2644a9"/></svg>ReviewHub</a>
+<a class="back" href="/" data-text="library">Back to library ↗</a>
+<select id="language" aria-label="Language">
+<option value="en" lang="en">English</option>
+<option value="zh-CN" lang="zh-CN">简体中文</option>
+<option value="de" lang="de">Deutsch</option>
+</select>
+</div></header>
 <main>
-<div class="eyebrow">REVIEW HUB　 /　 DEVICES</div>
-<h1>把这台电脑接入文档库</h1>
-<p>让本机 Agent 发布文档、查看跨版本批注、听取录音并回复。新设备先连好本人的 Tailscale。手机浏览和提问无需安装客户端。</p>
+<div class="eyebrow" data-text="eyebrow">REVIEW HUB　 /　 DEVICES</div>
+<h1 data-text="heading">Connect this computer to your library</h1>
+<p data-text="intro">Connect to Tailscale with your own account first. Your local agent can publish documents, review comments across versions, listen to recordings and reply. On your phone, you can read and ask questions without installing the client.</p>
 <section class="start">
-<h2>发给新设备上的 Agent</h2>
-<p id="invite">请按 https://@REVIEWHUB_HOST@/install 的说明安装 ReviewHub Skill 和 MCP，验证能列出工作区。安装时不要上传本机文件。</p>
-<button data-copy="invite">复制安装指令</button>
+<h2 data-text="send">Send this to the agent on your new device</h2>
+<p id="invite"><span data-text="inviteStart">Follow the instructions at </span>https://@REVIEWHUB_HOST@/install<span data-text="inviteEnd"> to install the ReviewHub Skill and MCP server. Verify that you can list the workspaces. Do not upload local files during setup.</span></p>
+<button type="button" data-copy="invite" data-text="copyInvite" aria-live="polite">Copy instructions</button>
 </section>
 <section>
-<h2>在终端安装</h2>
-<p>支持 macOS 和 Linux，需 Python 3.11 或更新版及 curl。安装器校验下载摘要，在用户目录安装客户端和技能，为检测到的 Codex 与 agy 注册本地 stdio MCP。配置变更前保留备份。安装不会上传文件，也不会给模型发送录音。</p>
-<div class="bar"><span>Terminal</span><button data-copy="command">复制命令</button></div>
+<h2 data-text="terminalHeading">Install from the terminal</h2>
+<p data-text="requirements">You need macOS or Linux, Python 3.11 or later, and curl. The installer verifies the download, installs the client and Skill in your home directory, and registers a local stdio MCP server with Codex and agy if detected. It backs up configurations before changing them. Installation does not upload files or send recordings to a model.</p>
+<div class="bar"><span data-text="terminal">Terminal</span><button type="button" data-copy="command" data-text="copyCommand" aria-live="polite">Copy command</button></div>
 <pre id="command">@COMMAND@</pre>
-<p class="note">也可下载 <a href="/install/reviewhub.pyz">reviewhub.pyz</a> 或先阅读 <a href="/install/skill">Skill 原文</a>。只读接入可在命令的 install 后加 --read-only。安装包 SHA-256</p>
+<p class="note links"><a href="/install/reviewhub.pyz" data-text="download">Download reviewhub.pyz</a><a href="/install/skill" data-text="skill">Read the Skill</a></p>
+<p class="note"><span data-text="readonlyStart">For read-only access, change </span><code>install</code><span data-text="readonlyMiddle"> to </span><code>install --read-only</code><span data-text="readonlyEnd"> in the command above.</span></p>
+<div class="note" data-text="digest">Package SHA-256</div>
 <code>@HASH@</code>
 </section>
 <section>
-<h2>从项目目录开始</h2>
-<p>安装后重新打开 Agent 或新开会话，试试说「用 ReviewHub 列出我的工作区」。选定工作区后可让它记住项目对应关系。</p>
+<h2 data-text="project">Start in your project directory</h2>
+<p data-text="firstTask">After installation, reopen your agent or start a new session. Try asking “Use ReviewHub to list my workspaces.” Choose a workspace and ask your agent to remember it for this project.</p>
 <pre>rh() { python3 -I "$HOME/.local/share/reviewhub-agent/reviewhub.pyz" "$@"; }
 rh doctor
 rh call list_workspaces
 rh bind default
 rh sync</pre>
-<p>上面最后一步仅预览项目中的 <code>reviews/*/index.html</code>。确认范围后执行 <code>rh sync --apply</code> 发布。工作区归类文档，同一账号的设备均可读写。请只给可信的 Agent 接入。</p>
+<p><span data-text="previewStart">The last command only previews files matching </span><code>reviews/*/index.html</code><span data-text="previewEnd"> in this project. Check the list before publishing with </span><code>rh sync --apply</code><span data-text="scope">. Workspaces organize documents. All devices signed in to the same account have read and write access. Connect only agents you trust.</span></p>
 </section>
-</main></body></html>
+</main>
+</body>
+</html>

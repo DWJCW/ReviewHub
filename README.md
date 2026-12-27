@@ -4,7 +4,7 @@
 
 [简体中文](README.zh-CN.md) · [Private deployment](deploy/README.md) · [MIT license](LICENSE)
 
-![ReviewHub showing a highlighted sentence, a voice note and an agent reply beside the original draft](docs/ReviewHub.png)
+![ReviewHub showing a highlighted sentence, a voice note and an agent reply beside the original draft](docs/English.png)
 
 ## Try it locally
 
@@ -16,13 +16,13 @@ cd ReviewHub
 python3 -m reviewhub start
 ```
 
-The first launch seeds an empty library with sample documents and opens your browser. The interface is in Chinese.
+The first launch seeds an empty library with sample documents and opens your browser. The interface follows your browser. Use the language menu to switch between **English**, **简体中文** and **Deutsch**. Your documents and comments keep their original language.
 
 1. Open a document and select a sentence.
-2. Choose **提问** (question), **讨论** (discussion), or **修改建议** (suggested edit).
-3. Type a comment or choose **录音** to record one. Click **提交** to save it.
+2. Choose **Question**, **Discuss**, or **Suggestion**.
+3. Type a comment or choose **Record** to record one. Click **Post** to save it.
 
-Click the highlighted text to reopen the thread. On a phone, open **批注** at the bottom of the screen.
+Click the highlighted text to reopen the thread. On a phone, open **Comments** at the bottom of the screen.
 
 To open the browser yourself, run `python3 -m reviewhub serve --seed --port 0` instead. Keep the terminal open and use the full activation link it prints. The link works once and expires after 10 minutes. Press Ctrl+C to stop the server.
 
@@ -60,6 +60,10 @@ Try this request with the workspace agent.
 
 Workspaces organize projects within one owner's library. Moving a document carries its versions and comments with it. Devices authorized for that owner can access the whole library. Use the private deployment for phone access and keep the local server on loopback.
 
+### Optional answers in the reader
+
+On a [configured private host](deploy/README.md#optional-question-answers), choose **Ask AI** on an open question. The host runs Codex to answer with the highlighted passage, nearby text, recent replies and any voice note. The answer appears in that thread. Document edits still require a separate publication. Model processing is external and off by default.
+
 ### Ask about one comment
 
 For a local library, copy an open comment's ID from its thread. Replace `COMMENT_ID` below. **This command sends the selected comment to a model** through your signed-in `codex` client. You can substitute `agy` if you use that client.
@@ -87,7 +91,3 @@ Use `python3 -m reviewhub --data DIR` before the subcommand to select a differen
 Run `python3 -m unittest discover -v` from the repository root. The optional browser test in `tests/browser.cjs` uses Playwright Core, Chromium, a temporary library, and a simulated microphone.
 
 [Contributing](CONTRIBUTING.md) · [Security model](SECURITY.md) · [Design references](docs/references.md)
-
-### Optional answers in the reader
-
-On a [configured private host](deploy/README.md#optional-question-answers), choose **AI 回答** on an open question. The host runs Codex to answer with the highlighted passage, nearby text, recent replies and any voice note. The answer appears in that thread. Document edits still require a separate publication. Model processing is external and off by default.

@@ -1,4 +1,5 @@
 'use strict';
+const {tr,translatedError} = ReviewLocale;
 // HTTPS is authorized by the Tailscale gateway on every request.
 const direct = location.protocol === 'https:';
 let activation = direct ? null : new URLSearchParams(location.hash.slice(1)).get('token');
@@ -14,7 +15,7 @@ const versions = $('#version'), panel = $('aside');
 let frame = $('iframe');
 const composer = $('#composer'), body = $('#body'), list = $('#threads'), record = $('#record');
 const mobile = matchMedia('(max-width:850px)');
-const tags = {question:'提问', discuss:'讨论', edit:'修改建议'};
+
 const drafts = new Map(), urls = [];
 let doc, catalog, lastRead, busy = false, filter = 'all', tag = 'question', anchor = {};
 let clip, recorder, requesting = false, toastTimer, receipt, timer;
@@ -53,7 +54,7 @@ function view(selector) {
   $('#actions').hidden = !['main','#library'].includes(selector);
   $('#versionPick').hidden = $('#home').hidden = $('#articleTitle').hidden = $('#export').hidden = selector !== 'main';
   $('#articleSpace').hidden = selector !== 'main';
-  $('#reload').title = selector === 'main' ? '刷新文章和批注' : '刷新文档库';
+  $('#reload').title = selector === 'main' ? tr('refreshReader') : tr('refreshLibrary');
   $('#reload').setAttribute('aria-label', $('#reload').title);
 }
 function login(message = '') {
@@ -62,7 +63,7 @@ function login(message = '') {
   catalog = undefined;
   workspaces.clear();
   $('#workspaceList').replaceChildren();
-  $('#libraryTitle').textContent = '文档库';
+  $('#libraryTitle').textContent = tr('library');
   $('#spaceId').textContent = '';
   lastRead = null;
   $('#lastTitle').textContent = $('#lastVersion').textContent = '';
@@ -70,7 +71,7 @@ function login(message = '') {
   $('#search').value = '';
   $('#libraryCount').textContent = '';
   $('#pendingFilter').setAttribute('aria-pressed','false');
-  document.title = 'ReviewHub · 文章审阅';
+  document.title = tr('appTitle');
   $('#token').value = '';
   $('#authError').textContent = message;
   $('#toast').hidden = true;
@@ -83,7 +84,7 @@ function login(message = '') {
 }
 function connection(remote) {
   remote = direct || remote;
-  $('#connection').textContent = remote ? '私网连接' : location.port==='18876' ? '审阅服务器' : '本机空间';
+  $('#connection').textContent = remote ? tr('private') : location.port==='18876' ? tr('server') : tr('local');
   $('.private').classList.toggle('remote', !!remote);
   $('.private').hidden = false;
 }
@@ -99,16 +100,16 @@ class LoginRequired extends Error {}
 class GatewayError extends Error {
   constructor(status) {
     const reason = {
-      401: '未能验证 Tailscale 身份。请确认本机已连接 Tailscale，并使用本人的账号登录后重试。',
-      403: '私网网关拒绝了访问。请确认使用的是获准访问的 Tailscale 账号和 ReviewHub 私网地址后重试。'
+      401: tr('deniedIdentity'),
+      403: tr('deniedAccess')
     };
-    super(reason[status] || (status ? '审阅服务暂时不可用，请稍后重试。' :
-      '未能连接审阅服务。请检查网络和本机 Tailscale 连接，恢复后重试。'));
+    super(reason[status] || (status ? tr('serviceUnavailable') :
+      tr('offline')));
   }
 }
 async function api(path, data, {audio = false, code, signal} = {}) {
   const headers = {};
-  if (direct && (path === 'session' || path === 'logout')) throw new Error('私网连接由 Tailscale 管理。');
+  if (direct && (path === 'session' || path === 'logout')) throw new Error(tr('privateSession'));
   if (path === 'session') headers.Authorization = 'Bearer ' + code;
   const init = {headers, referrerPolicy:'same-origin', cache:'no-store', credentials:direct ? 'omit' : 'same-origin', redirect:'error', signal};
   if (data) {
@@ -122,15 +123,15 @@ async function api(path, data, {audio = false, code, signal} = {}) {
     if (r.ok) return audio ? await r.blob() : await r.json();
   } catch (err) {
     if (direct) throw new GatewayError();
-    throw err;
+    throw new Error(tr('noConnection'));
   }
   if (!r.ok) {
     if (direct && (r.status === 401 || r.status === 403 || r.status >= 500)) throw new GatewayError(r.status);
     if (r.status === 401) {
-      login(path === 'session' ? '激活码无效、已使用或已过期，请重新生成。' : '');
+      login(path === 'session' ? tr('activationInvalid') : '');
       throw new LoginRequired();
     }
-    const error = new Error((await r.json().catch(() => ({}))).error || '请求失败 ' + r.status);
+    const error = new Error(translatedError((await r.json().catch(() => ({}))).error) || tr('requestFailed',{status:r.status}));
     error.status = r.status;
     throw error;
   }
@@ -158,8 +159,8 @@ function pickQuote(value) {
   if (!value.exact) frame.contentWindow?.postMessage({type:"clear"}, "*");
   $('.quoteBox').hidden = !value.exact;
   $('#quote').textContent = value.exact || '';
-  $('#scope').textContent = value.exact ? '选文' : '全文';
-  $('#compose span').textContent = value.exact ? '批注选文' : '写批注';
+  $('#scope').textContent = value.exact ? tr('selection') : tr('whole');
+  $('#compose span').textContent = value.exact ? tr('commentSelection') : tr('write');
 }
 const toc = $('#chapters');
 function showOutline(show) {
@@ -172,7 +173,7 @@ document.addEventListener('keydown', e => { if(e.key === 'Escape') showOutline(f
 $('#fontBtn').onclick = function () {
   const large = this.getAttribute('aria-pressed') !== 'true';
   this.setAttribute('aria-pressed', String(large));
-  this.title = large ? '恢复正文字号' : '放大正文字号';
+  this.title = large ? tr('normal') : tr('larger');
   this.setAttribute('aria-label',this.title);
   frame.contentWindow.postMessage({type:'size',large}, '*');
 };
@@ -202,7 +203,7 @@ window.addEventListener('message', e => {
     frame.contentWindow.postMessage({type:'size',large:$('#fontBtn').getAttribute('aria-pressed')==='true'}, '*');
     markQuotes();
     toc.replaceChildren(articleWorkspace());
-    ['回到开头',...e.data.titles.slice(0,100)].forEach((label,n)=>{
+    [tr('backToTop'),...e.data.titles.slice(0,100)].forEach((label,n)=>{
       if(typeof label !== 'string') return;
       const action = btn(label.slice(0,96),null,()=>{
         showOutline(false);
@@ -214,7 +215,7 @@ window.addEventListener('message', e => {
     });
     return;
   }
-  if (e.data?.type === 'unmatched') return toast('无法唯一定位这段选文，请在正文中核对。');
+  if (e.data?.type === 'unmatched') return toast(tr('unmatched'));
   if (e.data?.type !== 'selection' || busy) return;
   const source = e.data.anchor;
   if (typeof source?.exact !== 'string' || !source.exact.trim()) return;
@@ -241,13 +242,13 @@ function changed() {
 window.onbeforeunload = e => { if (changed()) { e.preventDefault(); e.returnValue = ''; } };
 if (!direct) $('#logout').onclick = async () => {
   if (busy) return;
-  if (changed() && !confirm('锁定会清除未提交的草稿，继续吗？')) return;
+  if (changed() && !confirm(tr('confirmLock'))) return;
   lock(true);
   try {
     await api('logout', {});
     login();
   } catch (err) {
-    if (!(err instanceof LoginRequired)) toast('未能确认会话已注销。请检查连接后再次锁定。');
+    if (!(err instanceof LoginRequired)) toast(tr('logoutFailed'));
   } finally { lock(false); }
 };
 function lock(state) {
@@ -263,17 +264,17 @@ function pickers() {
   if (meta) meta.replaceWith(articleWorkspace());
   versions.replaceChildren(...[...doc.versions].reverse().map(n => new Option('v' + n, n)));
   versions.value = doc.version;
-  versions.title = '最新版本 v' + Math.max(...doc.versions);
+  versions.title = tr('latest',{n:Math.max(...doc.versions)});
   document.title = doc.title + ' · ReviewHub';
 }
 function spaceFor(d) {
   const id = d.workspace || 'default';
-  return workspaces.get(id) || {id,name:id === 'default' ? '默认工作区' : id};
+  return workspaces.get(id) || {id,name:id === 'default' ? tr('defaultSpace') : id};
 }
 function articleWorkspace() {
   const space = spaceFor(doc);
   const info = el('div',null,'chapterSpace');
-  info.append(el('small','所属工作区'),el('strong',space.name),el('code',space.id));
+  info.append(el('small',tr('ownerSpace')),el('strong',space.name),el('code',space.id));
   return info;
 }
 async function fetchLibrary() {
@@ -283,7 +284,7 @@ async function fetchLibrary() {
   answersEnabled = data.answers === true;
   managed = Array.isArray(data.workspaces) && data.workspaces.length > 0;
   const spaces = managed ? data.workspaces :
-    [{id:'default',name:'默认工作区',doc_count:catalog.length,open_count:catalog.reduce((n,d)=>n+d.open_count,0)}];
+    [{id:'default',name:tr('defaultSpace'),doc_count:catalog.length,open_count:catalog.reduce((n,d)=>n+d.open_count,0)}];
   workspaces = new Map(spaces.map(space => [space.id,space]));
 }
 const workspaceDialog = $('#workspaceDialog'), spaceMenu = $('#workspaceMenu');
@@ -300,7 +301,7 @@ function workspaceButton(space) {
   const item = btn('',space.id ? 'folderIcon' : 'book',() => selectSpace(space.id),'workspaceItem');
   item.dataset.id = space.id;
   item.setAttribute('aria-pressed',String(space.id === workspace));
-  item.title = space.name + (space.id ? ' · ' + space.id : '') + ' · ' + space.open_count + ' 条待处理批注';
+  item.title = space.name + (space.id ? ' · ' + space.id : '') + ' · ' + counted('pending',space.open_count);
   item.append(el('span',space.name),el('small',String(space.doc_count)));
   return item;
 }
@@ -312,7 +313,7 @@ function selectSpace(id) {
   syncRoute();
 }
 function drawSpaces() {
-  const all = {id:'',name:'全部文档',doc_count:catalog?.length || 0,
+  const all = {id:'',name:tr('allDocs'),doc_count:catalog?.length || 0,
     open_count:catalog?.reduce((n,d)=>n+d.open_count,0) || 0};
   $('#workspaceList').replaceChildren(...[all,...workspaces.values()].map(workspaceButton));
   const active = workspaces.get(workspace);
@@ -320,19 +321,19 @@ function drawSpaces() {
   $('#renameWorkspace').hidden = !managed;
   $('#spaceMeta').hidden = !active;
   $('#spaceId').textContent = active?.id || '';
-  $('#libraryTitle').textContent = active?.name || '文档库';
+  $('#libraryTitle').textContent = active?.name || tr('library');
   $('.libraryHead').classList.toggle('longName', $('#libraryTitle').textContent.length > 14);
   document.title = $('#libraryTitle').textContent + ' · ReviewHub';
 }
 function editWorkspace(action, source) {
   const move = action === 'move', create = action === 'create';
   const space = move ? spaceFor(source) : workspaces.get(workspace);
-  $('#workspaceTitle').textContent = move ? '移动文档' : create ? '新建工作区' : '重命名工作区';
-  $('#workspaceSave').textContent = move ? '移动' : create ? '创建' : '保存';
+  $('#workspaceTitle').textContent = move ? tr('moveDocument') : create ? tr('newSpace') : tr('renameSpace');
+  $('#workspaceSave').textContent = move ? tr('move') : create ? tr('create') : tr('save');
   $('#workspaceHint').textContent = move ?
-    '《' + source.title + '》的所有版本和批注将一起移出「' + space.name + '」。原文档链接保持不变。' :
-    create ? '工作区 ID 用于分享链接和 Agent 发布。创建后可修改名称。' :
-    '修改名称后，工作区 ID 和原有链接保持不变。';
+    tr('moveHint',{title:source.title,space:space.name}) :
+    create ? tr('createHint') :
+    tr('renameHint');
   $('#workspaceError').textContent = '';
   $('#workspaceNameField').hidden = workspaceName.disabled = move;
   workspaceName.value = action === 'rename' ? space.name : '';
@@ -348,12 +349,12 @@ function editWorkspace(action, source) {
     if (busy) return;
     const name = workspaceName.value.trim(), slug = workspaceSlug.value.trim();
     if (!move && !name) {
-      $('#workspaceError').textContent = '请输入工作区名称。';
+      $('#workspaceError').textContent = tr('enterName');
       workspaceName.focus();
       return;
     }
     if (create && slug && !/^[a-z0-9][a-z0-9_-]{0,47}$/.test(slug)) {
-      $('#workspaceError').textContent = 'ID 请以小写字母或数字开头，可包含短横线和下划线，最多 48 个字符。';
+      $('#workspaceError').textContent = tr('slugFormat');
       workspaceSlug.focus();
       return;
     }
@@ -370,12 +371,12 @@ function editWorkspace(action, source) {
       if (create) { search.value = ''; pending.setAttribute('aria-pressed','false'); }
       selectSpace(create ? result.id : workspace);
       workspaceDialog.close();
-      toast(create ? '工作区已创建' : move ? '已移入「' + workspaces.get(data.workspace).name + '」' : '工作区已重命名');
+      toast(create ? tr('created') : move ? tr('moved',{name:workspaces.get(data.workspace).name}) : tr('renamed'));
     } catch (err) {
       if (err instanceof LoginRequired) return;
       if (saved) {
         workspaceDialog.close();
-        toast('变更已保存，但未能加载文档列表。请刷新文档库。');
+        toast(tr('savedRefresh'));
       } else $('#workspaceError').textContent = err.message;
     } finally {
       $('#workspaceForm').inert = false;
@@ -396,7 +397,9 @@ workspaceDialog.onclose = () => {
   moveTarget.replaceChildren();
 };
 const search = $('#search'), pending = $('#pendingFilter');
-const updated = new Intl.DateTimeFormat('zh-CN', {year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit'});
+function counted(base,n) { return tr(base + (n === 1 ? 'One' : 'Many'),{n}); }
+const formatUpdated = () => new Intl.DateTimeFormat(ReviewLocale.lang, {year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit'});
+let updated = formatUpdated();
 function documentRow(d) {
   const row = btn('',null,() => load(d.id),'docRow');
   row.dataset.id = d.id;
@@ -405,16 +408,16 @@ function documentRow(d) {
   const text = el('span');
   text.append(el('strong',d.title), el('small',workspace ? d.id : spaceFor(d).name + '  ·  ' + d.id));
   title.append(emblem,text);
-  const badge = el('span',d.open_count ? d.open_count + ' 条待处理' : '暂无待处理',d.open_count ? 'unread' : 'quiet');
+  const badge = el('span',d.open_count ? tr('openBadge',{n:d.open_count}) : tr('noneOpen'),d.open_count ? 'unread' : 'quiet');
   const time = el('time',updated.format(new Date(d.updated_at)));
   time.dateTime = d.updated_at;
   row.append(title,el('span','v' + d.version,'latest'),badge,time,icon('nextIcon'));
   const entry = el('div',null,'docEntry');
   entry.append(row);
   if (managed && workspaces.size > 1) {
-    const move = btn('移动','moveIcon',() => editWorkspace('move',d),'moveDoc');
+    const move = btn(tr('move'),'moveIcon',() => editWorkspace('move',d),'moveDoc');
     move.dataset.id = d.id;
-    move.title = '移动《' + d.title + '》到其他工作区';
+    move.title = tr('moveTitle',{title:d.title});
     move.setAttribute('aria-label', move.title);
     entry.append(move);
   }
@@ -430,16 +433,16 @@ function drawLibrary(error = '') {
   $('#resume').hidden = !!query || onlyPending || !lastRead ||
     !all.some(d => d.id === lastRead.id && d.version >= lastRead.version);
   $('#libraryCount').textContent = error ? '' : query || onlyPending ?
-    '找到 ' + found.length + ' 篇文档，共 ' + all.length + ' 篇' :
-    '共 ' + all.length + ' 篇文档 · 最新版本中有 ' + total + ' 条待处理批注';
+    tr('found',{n:found.length,total:all.length}) :
+    tr('stats',{docs:counted('documents',all.length),comments:counted('pending',total)});
   $('#documents').replaceChildren(...found.map(documentRow));
   $('#empty').hidden = !!found.length;
   $('.docLabels').hidden = !found.length;
-  $('#emptyTitle').textContent = error ? '无法打开文档库' : all.length ? '没有符合条件的文档' : '还没有文档';
-  $('#emptyText').textContent = error || (all.length ? '试试其他关键词，或清除筛选条件。' :
-    workspace && catalog?.length ? '在「全部文档」中点击移动，或让 Agent 向当前工作区发布文档。' :
-      '通过 ReviewHub 发布第一篇文档后，刷新此页即可开始审阅。');
-  $('#retry').textContent = !all.length && workspace && catalog?.length ? '查看全部文档' : all.length ? '清除筛选' : '刷新';
+  $('#emptyTitle').textContent = error ? tr('libraryError') : all.length ? tr('noResults') : tr('noDocs');
+  $('#emptyText').textContent = error || (all.length ? tr('changeSearch') :
+    workspace && catalog?.length ? tr('moveHere') :
+      tr('publishFirst'));
+  $('#retry').textContent = !all.length && workspace && catalog?.length ? tr('viewAll') : all.length ? tr('resetFilters') : tr('refresh');
 }
 function searchLibrary() {
   drawLibrary();
@@ -486,7 +489,7 @@ function showLibrary(error) {
     $('#panelBtn').setAttribute('aria-pressed','false');
   }
   view('#library');
-  document.title = '文档库 · ReviewHub';
+  document.title = tr('library') + ' · ReviewHub';
   drawLibrary(error);
 }
 function syncRoute(id) {
@@ -500,8 +503,8 @@ async function load(id, version, code, selected = workspace) {
   if (busy) return;
   const refreshingLibrary = !id && !$('#library').hidden && selected === workspace;
   const switching = doc && (id !== doc.id || Number(version) !== doc.version);
-  if (switching && (recorder || requesting || (changed() && !confirm('切换会清除未提交的草稿，继续吗？')))) {
-    if (recorder || requesting) toast('请先结束录音');
+  if (switching && (recorder || requesting || (changed() && !confirm(tr('confirmSwitch'))))) {
+    if (recorder || requesting) toast(tr('stopFirst'));
     pickers();
     syncRoute(doc.id);
     return;
@@ -520,9 +523,9 @@ async function load(id, version, code, selected = workspace) {
     if (!id || !catalog.some(d => d.id === id)) {
       workspace = workspaces.has(selected) ? selected : '';
       if (id || (selected && !workspace)) {
-        toast(id ? '未找到这篇文档，请从文档库选择。' : '未找到该工作区，已显示全部文档。');
+        toast(id ? tr('documentMissing') : tr('spaceMissing'));
         history.replaceState({workspace},'',routeURL());
-      } else if (refreshingLibrary) toast('文档库已刷新');
+      } else if (refreshingLibrary) toast(tr('libraryRefreshed'));
       showLibrary();
       syncRoute();
       return;
@@ -542,7 +545,7 @@ async function load(id, version, code, selected = workspace) {
     pickers();
     render(!same);
     syncRoute(doc.id);
-    if (same) toast(doc.version < Math.max(...doc.versions) ? '已刷新，可在版本菜单中查看新版' : '已刷新');
+    if (same) toast(doc.version < Math.max(...doc.versions) ? tr('updatedVersion') : tr('refreshed'));
   } catch (err) {
     if (err instanceof LoginRequired) return;
     if (err instanceof GatewayError && !doc) {
@@ -551,12 +554,12 @@ async function load(id, version, code, selected = workspace) {
       view('#networkIssue');
       return;
     }
-    if (code) login(err instanceof TypeError ? '未能激活，请检查连接并重新打开激活链接。' : err.message);
+    if (code) login(err instanceof TypeError ? tr('activationFailed') : err.message);
     else if (doc) { syncRoute(doc.id); pickers(); toast(err.message); }
     else if (!$('#auth').hidden) $('#authError').textContent ||= err.message;
     else {
       history.replaceState({workspace},'',routeURL());
-      if (catalog) toast('加载失败，请稍后重试。');
+      if (catalog) toast(tr('loadFailed'));
       showLibrary(catalog ? '' : err.message);
     }
   } finally { lock(false); }
@@ -576,7 +579,7 @@ if (!direct) $('#login').onsubmit = e => {
   e.preventDefault();
   const code = $('#token').value.trim();
   $('#token').value = '';
-  if (!code) return login('请输入一次性激活码。');
+  if (!code) return login(tr('enterCode'));
   $('#authError').textContent = '';
   load(routeId(), undefined, code);
 };
@@ -588,7 +591,7 @@ $('#export').onclick = async () => {
   try {
     ({comments} = await api(path(id) + '?version=' + version));
   } catch (err) {
-    if (!(err instanceof LoginRequired)) toast('导出失败 · ' + err.message);
+    if (!(err instanceof LoginRequired)) toast(tr('exportFailed',{reason:err.message}));
     return;
   } finally { lock(false); }
   const link = el('a');
@@ -596,13 +599,13 @@ $('#export').onclick = async () => {
   link.download = id + '-v' + version + '-comments.json';
   link.click();
   setTimeout(() => URL.revokeObjectURL(link.href), 30000);
-  if (comments.some(c => c.audio)) toast('JSON 包含语音信息，不含音频文件');
+  if (comments.some(c => c.audio)) toast(tr('exportedAudio'));
 };
 function date(s) {
   const t = new Date(s);
-  const node = el('time', t.toLocaleString('zh-CN',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'}));
+  const node = el('time', t.toLocaleString(ReviewLocale.lang,{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'}));
   node.dateTime = s;
-  node.title = t.toLocaleString();
+  node.title = t.toLocaleString(ReviewLocale.lang);
   return node;
 }
 async function playback(id, button) {
@@ -615,7 +618,7 @@ async function playback(id, button) {
     player.src = URL.createObjectURL(blob);
     urls.push(player.src);
     button.replaceWith(player);
-    player.play().catch(() => toast('请使用播放器播放语音'));
+    player.play().catch(() => toast(tr('usePlayer')));
   } catch (err) {
     if (!(err instanceof LoginRequired)) toast(err.message);
     button.disabled = false;
@@ -623,14 +626,14 @@ async function playback(id, button) {
 }
 function replyForm(id, draft) {
   const form = el('form'), text = el('textarea'), row = el('div',null,'row');
-  text.placeholder = '写下回复…';
-  text.setAttribute('aria-label','回复内容');
+  text.placeholder = tr('replyPlaceholder');
+  text.setAttribute('aria-label',tr('replyBody'));
   text.value = draft.body;
   text.maxLength = 16000;
   text.required = true;
   text.oninput = () => { draft.body = text.value; draft.request = null; };
-  const send = el('button','发送回复','primary');
-  row.append(btn('取消',null,() => { drafts.delete(id); render(); }),send);
+  const send = el('button',tr('sendReply'),'primary');
+  row.append(btn(tr('cancel'),null,() => { drafts.delete(id); render(); }),send);
   form.append(text,row);
   form.onsubmit = e => {
     e.preventDefault();
@@ -643,14 +646,14 @@ function replyForm(id, draft) {
 async function copyId(id) {
   try {
     await navigator.clipboard.writeText(id);
-    toast('批注 ID 已复制');
+    toast(tr('copied'));
   } catch {
-    window.prompt('请手动复制批注 ID', id);
+    window.prompt(tr('copyManually'), id);
   }
 }
 function replyNode(r) {
   const reply = el('div',null,'reply');
-  reply.append(el('b',r.author === 'agent' ? 'Agent' : '我'),date(r.created_at),el('p',r.body));
+  reply.append(el('b',r.author === 'agent' ? 'Agent' : tr('me')),date(r.created_at),el('p',r.body));
   return reply;
 }
 
@@ -676,12 +679,12 @@ function paintAnswer(c,item) {
     answerJobs.delete(key);
     job = null;
   }
-  const label = job?.pending ? '回答中' : job?.done ? '查看回答' : job?.error ? '重试' : 'AI 回答';
+  const label = job?.pending ? tr('thinking') : job?.done ? tr('viewAnswer') : job?.error ? tr('retry') : tr('ask');
   const button = btn(label,'spark',() => ask(c),'aiAnswer');
   button.disabled = !!job?.pending;
-  button.title = job?.pending ? '正在等待 Codex 回答，可继续阅读' : '通过审阅服务器上的 Codex 客户端向 OpenAI 模型提问';
+  button.title = job?.pending ? tr('waitingAnswer') : tr('askTooltip');
   slot.append(button);
-  if (job?.error) message.textContent = job.error;
+  if (job?.error) message.textContent = translatedError(job.error);
 }
 function updateAnswer(job, refresh = false) {
   const c = currentQuestion(job);
@@ -695,7 +698,7 @@ function updateAnswer(job, refresh = false) {
 function ask(c) {
   if (!canAsk(c) || busy || !doc?.comments.includes(c)) return;
   if (answerConsent === answerKey(doc,c)) return startAnswer(c);
-  $('#answerPreview').textContent = c.replies.at(-1)?.body || c.body || '语音提问';
+  $('#answerPreview').textContent = c.replies.at(-1)?.body || c.body || tr('audioQuestion');
   $('#cancelAnswer').onclick = () => answerDialog.close();
   $('#confirmAnswer').onclick = () => {
     answerDialog.close();
@@ -731,11 +734,11 @@ async function startAnswer(c) {
       if (result) {
         if (result.state === 'failed') {
           job.failed = true;
-          throw new Error(result.error || '未能生成回答，请重试。');
+          throw new Error(translatedError(result.error) || tr('answerFailed'));
         }
         if (result.state === 'done') { job.done = true; break; }
         if (result.state !== 'pending' || !/^[a-f0-9]{32}$/i.test(result.job_id)) {
-          throw new Error('无法确认回答状态，请重试。');
+          throw new Error(tr('answerUnknown'));
         }
         job.jobId = result.job_id;
         await new Promise(resolve => setTimeout(resolve,Math.min(2500,deadline - Date.now())));
@@ -750,36 +753,36 @@ async function startAnswer(c) {
     const fresh = latest.comments.find(comment => comment.id === job.commentId);
     if (latest.id !== job.id || latest.version !== job.version || spaceFor(latest).id !== job.workspace ||
         !fresh?.replies.some(r => r.author === 'agent')) {
-      throw new Error('回答已完成，请刷新讨论。');
+      throw new Error(tr('answerRefresh'));
     }
     // Replies are append-only. Preserve a local reply acknowledged after this GET began.
     const known = new Set(fresh.replies.map(r => r.id));
     target.replies = [...fresh.replies,...target.replies.filter(r => !known.has(r.id))];
     answerJobs.delete(key);
     updateAnswer(job,true);
-    toast('AI 回答已追加到讨论');
+    toast(tr('answerAdded'));
   } catch (err) {
     job.pending = false;
     if (job.jobId && !job.done && err.status === 404) {
       job.failed = true;
-      job.error = '回答任务已过期。请先刷新讨论，若尚无回答，可重试提问。';
-    } else job.error = signal.aborted ? '等待超时，稍后重试可查询回答进度。' :
-      job.done ? '回答已完成，暂时无法读取。请点击「查看回答」。' : err.message;
+      job.error = tr('answerExpired');
+    } else job.error = signal.aborted ? tr('answerTimeout') :
+      job.done ? tr('answerReadError') : err.message;
     updateAnswer(job);
   } finally { clearTimeout(timer); }
 }
 function thread(c) {
   const item = el('article'), meta = el('div',null,'meta'), actions = el('div',null,'row');
   item.dataset.id = c.id;
-  const badge = el('span', tags[c.tag], 'badge'), closed = c.status === 'resolved';
+  const badge = el('span', tr(c.tag), 'badge'), closed = c.status === 'resolved';
   badge.dataset.tag = c.tag;
   badge.prepend(icon({question:'question',discuss:'note',edit:'pen'}[c.tag]));
-  meta.append(badge,el('small',closed ? '✓ 已解决' : '待处理'),date(c.created_at));
+  meta.append(badge,el('small',closed ? '✓ ' + tr('resolved') : tr('open')),date(c.created_at));
   item.append(meta);
   if (c.anchor?.exact) item.append(btn(c.anchor.exact,null,() => jump(c.anchor,item),'quote'));
   if (c.body) item.append(el('p',c.body));
   if (c.audio) {
-    const play = btn('播放语音 · ' + Math.ceil(c.audio.size/1024) + ' KB','play',() => playback(c.audio.id,play));
+    const play = btn(tr('listen',{size:Math.ceil(c.audio.size/1024)}),'play',() => playback(c.audio.id,play));
     play.className = 'listen';
     item.append(play);
   }
@@ -787,16 +790,16 @@ function thread(c) {
   replies.append(...c.replies.map(replyNode));
   item.append(replies);
   const copy = btn('ID','copy',() => copyId(c.id),'copyId');
-  copy.title = '复制批注 ID';
+  copy.title = tr('copyId');
   copy.setAttribute('aria-label',copy.title);
-  actions.append(copy,el('span',null,'answerSlot'),btn('回复','reply',() => {
+  actions.append(copy,el('span',null,'answerSlot'),btn(tr('reply'),'reply',() => {
     if (!drafts.has(c.id)) {
       const draft = {body:''};
       drafts.set(c.id,draft);
       item.append(replyForm(c.id,draft));
     }
     item.querySelector('textarea').focus();
-  }),btn(closed ? '重新打开' : '解决',closed ? 'refresh' : 'check',() =>
+  }),btn(closed ? tr('reopen') : tr('resolve'),closed ? 'refresh' : 'check',() =>
     mutate('status',{comment_id:c.id,status:closed?'open':'resolved'})));
   item.append(actions);
   const message = el('div',null,'answerMessage');
@@ -811,18 +814,32 @@ function markQuotes(){
   const items=doc.comments.filter(c=>c.anchor?.exact).slice(-200).reverse().map(({id,anchor})=>({id,anchor}));
   frame.contentWindow.postMessage({type:'marks',items},'*');
 }
-function render(top = false) {
-  markQuotes();
+function render(top = false, relabel = false) {
+  if (!relabel) markQuotes();
   const y = list.scrollTop;
-  urls.splice(0).forEach(url => URL.revokeObjectURL(url));
+  const old = new Map();
+  if (relabel) {
+    for (const item of list.querySelectorAll('article')) old.set(item.dataset.id,item);
+  } else urls.splice(0).forEach(url => URL.revokeObjectURL(url));
   const comments = doc.comments.filter(c => filter === 'all' || filter === c.status);
   $('#count').textContent = doc.comments.length;
   pressed('filter', filter);
-  list.replaceChildren(...comments.reverse().map(thread));
+  list.replaceChildren(...comments.reverse().map(c => {
+    const node = thread(c);
+    const previous = old.get(c.id);
+    if (previous?.classList.contains('selected')) node.classList.add('selected');
+    const player = previous?.querySelector('audio');
+    if (player) {
+      const playing = !player.paused;
+      node.querySelector('.listen').replaceWith(player);
+      if (playing) queueMicrotask(() => player.play().catch(() => {}));
+    }
+    return node;
+  }));
   if (!comments.length) {
     const hint = el('div',null,'hint');
-    hint.append(icon('emptyArt'),el('strong',filter === 'all' ? '留下第一条批注' : '此分类暂无批注'),
-      el('span',filter === 'all' ? '划选正文，针对原文提问或讨论。\n也可以直接录音，评论全文。' : '切换到「全部」查看其他批注。'));
+    hint.append(icon('emptyArt'),el('strong',filter === 'all' ? tr('first') : tr('emptyFilter')),
+      el('span',filter === 'all' ? tr('commentHint') : tr('otherComments')));
     list.append(hint);
   }
   list.scrollTop = top ? 0 : y;
@@ -845,11 +862,11 @@ async function mutate(endpoint, payload, onSuccess) {
       if (!c.replies.some(x => x.id === result.id)) c.replies.push(result);
     } else c.status = payload.status;
     render(endpoint === 'comments');
-    toast({comments:'批注已提交',replies:'回复已发送',status:'状态已更新'}[endpoint]);
+    toast({comments:tr('posted'),replies:tr('replied'),status:tr('statusUpdated')}[endpoint]);
   } catch (err) {
     if (err instanceof LoginRequired) return;
     const message = err instanceof GatewayError && endpoint !== 'status' ?
-      '尚未确认提交，草稿已保留在此页。' + err.message : err.message;
+      tr('draftSaved',{reason:err.message}) : err.message;
     if (endpoint === 'comments') $('#composerError').textContent = message;
     else toast(message);
   } finally { lock(false); }
@@ -862,7 +879,7 @@ function controls() {
   record.classList.toggle('active', !!recorder);
   record.disabled = requesting;
   $('#attach').disabled = $('#discard').disabled = $('#submit').disabled = requesting || !!recorder;
-  if (!recorder) $('#record span').textContent = requesting ? '等待授权…' : clip ? '重录' : '录音';
+  if (!recorder) $('#record span').textContent = requesting ? tr('permission') : clip ? tr('rerecord') : tr('record');
 }
 function audioClip(blob) {
   if (preview.hasAttribute('src')) {
@@ -883,8 +900,8 @@ function resetComposer() {
   $('#composerError').textContent = '';
 }
 function attach(blob, mime) {
-  if (!blob.size || blob.size > limit) throw new Error('音频为空或超过 8 MiB，请重新录制或选择更小的文件。');
-  if (!Object.values(types).includes(mime)) throw new Error('支持 MP3、M4A、MP4、WebM、Ogg 和 WAV 音频。');
+  if (!blob.size || blob.size > limit) throw new Error(tr('audioSize'));
+  if (!Object.values(types).includes(mime)) throw new Error(tr('formats'));
   audioClip(blob.slice(0,blob.size,mime));
   $('#composerError').textContent = '';
 }
@@ -939,7 +956,7 @@ window.addEventListener('pagehide',stopRecording);
 record.onclick = async () => {
   if (recorder) { stopRecording(); return; }
   if (!navigator.mediaDevices?.getUserMedia || !window.MediaRecorder) {
-    $('#composerError').textContent = '此浏览器无法录音，请使用回形针上传音频。';
+    $('#composerError').textContent = tr('noRecorder');
     return;
   }
   preview.pause();
@@ -971,7 +988,7 @@ record.onclick = async () => {
     rec.onerror = () => {
       rec.onstop = null;
       release();
-      $('#composerError').textContent = '录音中断，请重试。';
+      $('#composerError').textContent = tr('interrupted');
     };
     rec.onstop = () => {
       release();
@@ -987,20 +1004,20 @@ record.onclick = async () => {
     const start = Date.now();
     const tick = () => {
       const secs = Math.floor((Date.now()-start)/1000);
-      $('#record span').textContent = '停止 ' + Math.floor(secs/60) + ':' + String(secs%60).padStart(2,'0');
+      $('#record span').textContent = tr('stop') + ' ' + Math.floor(secs/60) + ':' + String(secs%60).padStart(2,'0');
     };
     tick();
     timer = setInterval(tick,500);
   } catch {
     release();
-    $('#composerError').textContent = '无法开启麦克风，请检查权限，或用回形针上传音频。';
+    $('#composerError').textContent = tr('microphone');
   }
 };
 function encode(blob) {
   return new Promise((resolve,reject) => {
     const reader = new FileReader();
     reader.onload = () => resolve({mime:blob.type,data:reader.result.split(',')[1]});
-    reader.onerror = () => reject(new Error('音频读取失败，请重试。'));
+    reader.onerror = () => reject(new Error(tr('audioReadError')));
     reader.readAsDataURL(blob);
   });
 }
@@ -1008,7 +1025,7 @@ composer.onsubmit = async e => {
   e.preventDefault();
   if (busy || recorder || requesting) return;
   if (!body.value.trim() && !clip) {
-    $('#composerError').textContent = '请输入批注或添加语音。';
+    $('#composerError').textContent = tr('emptyComment');
     body.focus();
     return;
   }
@@ -1033,6 +1050,31 @@ panel.addEventListener('keydown',e => {
     e.target.form.requestSubmit();
   }
   if (e.key === 'Escape') drawer(false);
+});
+document.addEventListener('reviewhub-language', () => {
+  updated = formatUpdated();
+  if (!$('.private').hidden) connection($('.private').classList.contains('remote'));
+  if (!managed && workspaces.has('default')) workspaces.get('default').name = tr('defaultSpace');
+  const reload = $('#reload'), font = $('#fontBtn');
+  reload.title = doc ? tr('refreshReader') : tr('refreshLibrary');
+  reload.setAttribute('aria-label',reload.title);
+  font.title = font.getAttribute('aria-pressed') === 'true' ? tr('normal') : tr('larger');
+  font.setAttribute('aria-label',font.title);
+  for (const node of document.querySelectorAll('.error,#networkMessage,#toast')) {
+    node.textContent = translatedError(node.textContent);
+  }
+  if (doc) {
+    frame.title = tr('documentContent');
+    const first = toc.querySelector('button');
+    if (first) first.lastChild.nodeValue = tr('backToTop');
+    $('#scope').textContent = anchor.exact ? tr('selection') : tr('whole');
+    $('#compose span').textContent = anchor.exact ? tr('commentSelection') : tr('write');
+    controls();
+    pickers();
+    render(false,true);
+  } else if (!$('#library').hidden) {
+    drawLibrary(catalog ? '' : translatedError($('#emptyText').textContent));
+  } else document.title = tr('appTitle');
 });
 load(routeId(), undefined, activation);
 activation = null;
