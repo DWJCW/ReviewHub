@@ -193,6 +193,8 @@ const ReviewLocale = (() => {
     otherComments: ['切换到「全部」查看其他批注。','Choose “All” to see other comments.','Wähle „Alle“, um weitere Kommentare zu sehen.'],
     posted: ['批注已提交','Comment posted','Kommentar gesendet'],
     replied: ['回复已发送','Reply sent','Antwort gesendet'],
+    changeTag: ['更改评论类别','Change comment category','Kommentarkategorie ändern'],
+    tagUpdated: ['评论类别已更新','Comment category updated','Kommentarkategorie aktualisiert'],
     statusUpdated: ['状态已更新','Status updated','Status aktualisiert'],
     draftSaved: ['尚未确认提交，草稿已保留在此页。{reason}','Submission unconfirmed. Your draft is still on this page. {reason}','Senden nicht bestätigt. Dein Entwurf bleibt auf dieser Seite. {reason}'],
     permission: ['等待授权…','Waiting…','Warten…'],

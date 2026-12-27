@@ -78,6 +78,9 @@ article.selected{border-color:#a5b4ed;box-shadow:0 0 0 2px #e6ebfc}
 .meta,small,time{color:var(--muted);font-size:12px}
 .meta{gap:10px;flex-wrap:wrap}
 .meta time{margin-left:auto;font-variant-numeric:tabular-nums}
+.badge{position:relative}
+.badge select{position:absolute;inset:0;width:100%;height:100%;opacity:0;padding:0}
+.badge:focus-within,.badge:hover{outline:2px solid currentColor;outline-offset:2px}
 .badge,.tags button{padding:4px 9px;border-radius:6px;gap:5px}
 [data-tag=question]{--fg:#3854c4;--bg:#edf1ff}
 [data-tag=discuss]{--fg:#08766f;--bg:#e1f6f1}

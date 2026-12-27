@@ -272,6 +272,12 @@ async function test() {
     await page.locator('#sound audio').waitFor();
     await page.click('#submit');
     await page.locator('#threads article').waitFor();
+    const category = page.locator('#threads .badge select');
+    const original = await category.inputValue();
+    for (const value of [original === 'edit' ? 'discuss' : 'edit', original]) {
+      await category.selectOption(value);
+      await page.locator('#threads .badge[data-tag="'+value+'"]').waitFor();
+    }
     assert.equal(await page.locator('.aiAnswer').count(),0);
     await page.frames()[1].waitForFunction(()=>CSS.highlights.get('saved')?.size===1);
     await para.evaluate(()=>document.addEventListener('click', e=>{

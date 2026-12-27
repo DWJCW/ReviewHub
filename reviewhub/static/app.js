@@ -799,6 +799,17 @@ function thread(c) {
   const badge = el('span', tr(c.tag), 'badge'), closed = c.status === 'resolved';
   badge.dataset.tag = c.tag;
   badge.prepend(icon({question:'question',discuss:'note',edit:'pen'}[c.tag]));
+  const picker = el('select');
+  picker.setAttribute('aria-label',tr('changeTag'));
+  picker.title = tr('changeTag');
+  for (const value of ['question','discuss','edit'])
+    picker.add(new Option(tr(value),value,false,value === c.tag));
+  picker.onchange = () => {
+    const value = picker.value;
+    picker.value = c.tag;
+    if (value !== c.tag) mutate('tag',{comment_id:c.id,tag:value});
+  };
+  badge.append(' ▾',picker);
   meta.append(badge,el('small',closed ? '✓ ' + tr('resolved') : tr('open')),date(c.created_at));
   item.append(meta);
   if (c.anchor?.exact) item.append(btn(c.anchor.exact,null,() => jump(c.anchor,item),'quote'));
@@ -883,12 +894,13 @@ async function mutate(endpoint, payload, onSuccess) {
       filter = 'all';
     } else if (endpoint === 'replies') {
       if (!c.replies.some(x => x.id === result.id)) c.replies.push(result);
-    } else c.status = payload.status;
+    } else if (endpoint === 'tag') c.tag = result.tag;
+    else c.status = payload.status;
     render(endpoint === 'comments');
-    toast({comments:tr('posted'),replies:tr('replied'),status:tr('statusUpdated')}[endpoint]);
+    toast({comments:tr('posted'),replies:tr('replied'),tag:tr('tagUpdated'),status:tr('statusUpdated')}[endpoint]);
   } catch (err) {
     if (err instanceof LoginRequired) return;
-    const message = err instanceof GatewayError && endpoint !== 'status' ?
+    const message = err instanceof GatewayError && ['comments','replies'].includes(endpoint) ?
       tr('draftSaved',{reason:err.message}) : err.message;
     if (endpoint === 'comments') $('#composerError').textContent = message;
     else toast(message);

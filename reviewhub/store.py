@@ -577,6 +577,18 @@ class Store:
             _event(db, doc_id, version, "reply", rid, now, receipt)
             return dict(id=rid, author=author, body=body, created_at=now)
 
+    def set_tag(self, doc_id, version, comment_id, tag):
+        _doc(doc_id)
+        _version(version)
+        if tag not in ("question", "edit", "discuss"):
+            raise ValueError("invalid tag")
+        with self._db(write=True) as db:
+            _require_comment(db, doc_id, version, comment_id)
+            if db.execute("UPDATE comments SET tag=? WHERE id=? AND tag<>?",
+                          (tag, comment_id, tag)).rowcount:
+                _event(db, doc_id, version, "tag", comment_id, _now())
+            return {"tag": tag}
+
     def status(self, doc_id, version, comment_id, status):
         _doc(doc_id)
         _version(version)
