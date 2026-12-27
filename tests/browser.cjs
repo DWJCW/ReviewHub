@@ -511,7 +511,7 @@ async function test() {
     await snap('mobile');
     await page.click('#tocBtn');
     await snap('mobile-outline');
-    await page.mouse.click(380,180);
+    await page.locator('#reader').click({position:{x:380,y:120}});
     assert(!await page.isVisible('#chapters'));
     await page.click('#tocBtn');
     await page.locator('#chapters button').first().click();
