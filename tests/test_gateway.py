@@ -131,7 +131,7 @@ class GatewayTests(unittest.IsolatedAsyncioTestCase):
                           ({b"content-length": b"9"}, 400), ({b"content-length": b"-1"}, 400),
                           ({b"content-length": b"2", b"transfer-encoding": b"chunked"}, 400)]:
             self.assertEqual((await self.call("/api/docs/test/comments", "POST", (b"{}",), h))[0], status)
-        with patch("reviewhub.server.LIMIT", 8):
+        with patch("reviewhub.gateway.LIMIT", 8):
             result = await self.call("/api/docs/test/comments", "POST", (b"1234", b"56789"),
                                      {b"transfer-encoding": b"chunked"})
             self.assertEqual(result[0], 413)

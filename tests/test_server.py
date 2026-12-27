@@ -143,7 +143,7 @@ class ReaderTests(unittest.TestCase):
         from reviewhub.__main__ import read_html
         with tempfile.TemporaryDirectory() as d:
             path = Path(d)/"too-big.html"
-            path.write_bytes(b"\xef\xbb\xbf"+b"x"*(10*1024**2))
+            path.write_bytes(b"\xef\xbb\xbf"+b"x"*(4*1024**2))
             with self.assertRaises(ValueError):
                 read_html(path)
 
