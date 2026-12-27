@@ -31,6 +31,17 @@ class ProjectCLITests(unittest.TestCase):
 
     def transport(self, path, payload=None):
         self.requests.append((path, payload))
+        if path == "/api/pdf/start":
+            return self.store.start_pdf(**payload)
+        if path == "/api/pdf/finish":
+            return self.store.finish_pdf(**payload)
+        if path.startswith("/api/pdf/"):
+            _, _, _, token, part = path.split("/")
+            self.store.put_pdf(token, int(part), payload)
+            return {"ok": True}
+        if path.startswith("/api/docs/"):
+            _, _, _, doc_id, _, version, part = path.split("/")
+            return "application/octet-stream", self.store.pdf_part(doc_id, int(version), int(part))
         if path.startswith("/api/audio/"):
             self.assertIsNone(payload)
             return self.store.audio(path.removeprefix("/api/audio/"))
@@ -53,6 +64,24 @@ class ProjectCLITests(unittest.TestCase):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(content, encoding="utf-8")
         return path
+
+    def test_pdf_publish_and_pull(self):
+        self.cli("bind", "default")
+        source = Path("论文.pdf")
+        data = b"%PDF-1.7\n" + bytes(1048576) + b"%%EOF"
+        source.write_bytes(data)
+        self.cli("publish", source.name, "--id", "paper")
+        self.cli("publish", source.name)
+        self.assertEqual(self.store.get("paper")["versions"], [1])
+        anchor = {"exact": "测试", "blockId": "pdf:2:17"}
+        self.store.comment("paper", 1, anchor, "请核对", "question")
+        source.write_bytes(data.replace(b"1.7", b"1.6"))
+        self.cli("publish", source.name)
+        self.assertEqual(self.store.get("paper")["versions"], [1,2])
+        review = self.client.call("pull_review", workspace="default", doc_id="paper", version=1)
+        self.assertEqual(Path(review["source"]).read_bytes(), data)
+        self.assertEqual(self.store.get("paper",1)["comments"][0]["anchor"]["blockId"], "pdf:2:17")
+        self.assertFalse(self.store.get("paper",2)["comments"])
 
     def test_bind_inherits_from_parent_until_repo_boundary(self):
         self.assertIsNone(self.cli("where")["workspace"])

@@ -11,7 +11,7 @@ import sys
 
 from .client import Client, ORIGIN, TOOLS, OneThread, folder, write
 from .mcp import _validate
-from .store import Conflict, _doc, _workspace
+from .store import PDF_LIMIT, Conflict, _doc, _workspace
 
 
 def _project_path(home, root):
@@ -45,14 +45,15 @@ def _save(path, info):
 
 
 def _prepare(path, root, workspace, state, doc_id=None, title=None, base=None):
-    if path.is_symlink() or not path.is_file() or path.stat().st_size>4*1024**2:
-        raise ValueError("请指定不超过 4 MiB 的普通 HTML 文件")
+    pdf = path.suffix.lower()==".pdf"
+    if path.is_symlink() or not path.is_file() or path.stat().st_size>(PDF_LIMIT if pdf else 4*1024**2):
+        raise ValueError("请指定普通 HTML (≤4 MiB) 或 PDF (≤200 MiB) 文件")
     try:
         rel=path.resolve().relative_to(root).as_posix()
     except ValueError:
-        raise ValueError("仅能发布当前项目下的 HTML") from None
-    if path.suffix.lower() not in ('.html','.htm'):
-        raise ValueError("仅支持 .html 和 .htm 文件")
+        raise ValueError("仅能发布当前项目下的 HTML 或 PDF") from None
+    if path.suffix.lower() not in ('.html','.htm','.pdf'):
+        raise ValueError("仅支持 .html、.htm 和 .pdf 文件")
     old=state.get('documents',{}).get(workspace+'/'+rel,{})
     stem=path.parent.name if path.name=='index.html' else path.stem
     slug=re.sub('[^a-z0-9_-]+','-',stem.lower()).strip('-_')[:35] or 'doc'
@@ -61,6 +62,9 @@ def _prepare(path, root, workspace, state, doc_id=None, title=None, base=None):
     _doc(doc_id)
     if old and doc_id != old['id'] and base is None:
         raise ValueError("该文件已关联另一篇文章，请明确文档 ID 和基准版本")
+    if pdf:
+        return rel, dict(workspace=workspace, doc_id=doc_id, title=title or old.get("title") or stem,
+                         pdf=path, base_version=base if base is not None else old.get("version",0))
     source=path.read_bytes().decode('utf-8-sig')
     match=re.search(r'<title[^>]*>([^<]{1,256})</title>',source,re.I)
     inferred=match.group(1).strip()[:160] if match else stem
@@ -113,7 +117,7 @@ def project(client,args):
                 results.append({'file':rel, **{k:v for k,v in job.items() if k!='html'}})
                 continue
             try:
-                receipt=client.call('publish_document',**job)
+                receipt=client.publish_pdf(**job) if 'pdf' in job else client.call('publish_document',**job)
             except Conflict:
                 raise Conflict(f"{rel} 与远端冲突。核实空间、ID、版本和原文再发布；未覆盖。") from None
             state.setdefault('documents',{})[ws+'/'+rel]={k:receipt[k] for k in ('id','version','title','sha256')}
@@ -186,7 +190,7 @@ def main():
     bind=s.add_parser('bind',help='将当前项目关联到指定工作区')
     bind.add_argument('workspace')
     bind.add_argument('--create',metavar='NAME')
-    pub=s.add_parser('publish',help='发布项目内一份指定的 HTML')
+    pub=s.add_parser('publish',help='发布项目内一份指定的 HTML 或 PDF')
     pub.add_argument('file')
     pub.add_argument('--workspace')
     pub.add_argument('--id')
