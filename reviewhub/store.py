@@ -10,6 +10,8 @@ import sqlite3
 import time
 from uuid import uuid4
 
+from . import resources
+
 
 class Conflict(Exception):
     """The requested write or workspace binding conflicts with current state."""
@@ -25,6 +27,16 @@ CREATE TABLE IF NOT EXISTS revisions (
     created_at TEXT NOT NULL,
     PRIMARY KEY (doc_id, version)
 );
+CREATE TABLE IF NOT EXISTS resource_blobs (
+    digest TEXT PRIMARY KEY, content BLOB NOT NULL, staged INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS revision_files (
+    doc_id TEXT NOT NULL, version INTEGER NOT NULL, path TEXT NOT NULL,
+    digest TEXT NOT NULL REFERENCES resource_blobs(digest),
+    PRIMARY KEY(doc_id, version, path),
+    FOREIGN KEY(doc_id, version) REFERENCES revisions(doc_id, version)
+);
+CREATE INDEX IF NOT EXISTS files_by_digest ON revision_files(digest);
 CREATE TABLE IF NOT EXISTS comments (
     id TEXT PRIMARY KEY NOT NULL,
     doc_id TEXT NOT NULL,
@@ -320,15 +332,51 @@ class Store:
                 _event(db, doc_id, version, "move", workspace, _now())
             return {"id": doc_id, "workspace": workspace}
 
-    def publish(self, doc_id, title, html, base_version, *, workspace=None):
+    def stage(self, digest, data=None):
+        if not isinstance(digest, str) or not re.fullmatch('[a-f0-9]{64}', digest):
+            raise ValueError('Invalid digest')
+        now = int(time.time())
+        with self._db(write=True) as db:
+            if data is not None:
+                if not 0 < len(data) <= resources.MAX_FILE or sha256(data).hexdigest() != digest:
+                    raise ValueError('Invalid file size or digest')
+                db.execute("""DELETE FROM resource_blobs WHERE staged < ? AND NOT EXISTS
+                    (SELECT 1 FROM revision_files WHERE digest=resource_blobs.digest)""", (now-86400,))
+                db.execute("INSERT OR IGNORE INTO resource_blobs VALUES(?,?,?)", (digest,data,now))
+            return db.execute("UPDATE resource_blobs SET staged=? WHERE digest=?", (now,digest)).rowcount > 0
+
+    def resource(self, doc_id, version, digest):
+        with self._db() as db:
+            row = db.execute("""SELECT content FROM revision_files JOIN resource_blobs USING(digest)
+                WHERE doc_id=? AND version=? AND digest=?""", (doc_id,version,digest)).fetchone()
+            if not row:
+                raise KeyError('Unknown attachment')
+            return row[0]
+
+    def publish(self, doc_id, title, html, base_version, *, workspace=None, files=None):
         _doc(doc_id)
         _version(base_version, 0)
         title = _text(title, "title", 160).strip()
-        data = _text(html, "HTML", 4 * 1024**2).encode()
-        if len(data) > 4 * 1024**2:
-            raise ValueError("HTML exceeds 4 MiB")
+        data = _text(html, "HTML", 10 * 1024**2).encode()
+        if len(data) > 10 * 1024**2:
+            raise ValueError("HTML exceeds 10 MiB")
         digest = sha256(data).hexdigest()
+        if files is None:
+            files = {}
+        if not isinstance(files, dict) or set(files) != set(resources.references(html)):
+            raise ValueError('Missing or unexpected resources')
         with self._db(write=True) as db:
+            total = 0
+            for path, key in files.items():
+                if not isinstance(key, str) or not re.fullmatch('[a-f0-9]{64}', key):
+                    raise ValueError('Invalid resource digest')
+                blob = db.execute("SELECT length(content), substr(content,1,16) FROM resource_blobs WHERE digest=?",
+                                  (key,)).fetchone()
+                if not blob or total + blob[0] > resources.MAX_TOTAL:
+                    raise ValueError('Missing or oversized resource')
+                total += blob[0]
+                if path.startswith('assets/'):
+                    resources.image_type(blob[1])
             old = db.execute("""SELECT doc_id AS id,title,version,sha256,created_at FROM revisions
                                 WHERE doc_id=? ORDER BY version DESC LIMIT 1""", (doc_id,)).fetchone()
             latest = old["version"] if old else 0
@@ -338,7 +386,9 @@ class Store:
                 workspace = "default" if workspace is None else workspace
                 _require_workspace(db, workspace)
             if (old and base_version in (latest, latest - 1)
-                    and title == old["title"] and digest == old["sha256"]):
+                    and title == old["title"] and digest == old["sha256"]
+                    and files == dict(db.execute("SELECT path,digest FROM revision_files WHERE doc_id=? AND version=?",
+                                                 (doc_id,latest)))):
                 return dict(old, workspace=workspace)
             if base_version != latest:
                 raise Conflict(f"expected base version {latest}")
@@ -347,6 +397,8 @@ class Store:
                 db.execute("INSERT INTO document_workspaces(doc_id,workspace) VALUES (?,?)", (doc_id, workspace))
             db.execute("INSERT INTO revisions (doc_id,version,title,html,sha256,created_at) VALUES (?,?,?,?,?,?)",
                        (doc_id, version, title, html, digest, now))
+            db.executemany("INSERT INTO revision_files VALUES(?,?,?,?)",
+                           ((doc_id,version,path,key) for path,key in files.items()))
             _event(db, doc_id, version, "publish", None, now)
             return dict(id=doc_id, title=title, version=version, sha256=digest, created_at=now,
                         workspace=workspace)
@@ -380,7 +432,13 @@ class Store:
             version = versions[-1] if version is None else version
             row = db.execute("""SELECT doc_id AS id,title,version,html,sha256,created_at
                                 FROM revisions WHERE doc_id=? AND version=?""", (doc_id, version)).fetchone()
-            return dict(row, workspace=workspace, versions=versions, comments=_comments(db, doc_id, version))
+            result = dict(row, workspace=workspace, versions=versions, comments=_comments(db, doc_id, version))
+            files = [dict(item) for item in db.execute("""SELECT path,digest,length(content) AS size
+                FROM revision_files JOIN resource_blobs USING(digest)
+                WHERE doc_id=? AND version=? ORDER BY path""", (doc_id,version))]
+            if files:
+                result['files'] = files
+            return result
 
     def inbox(self, workspace=None, limit=30, offset=0):
         """Open threads across all versions, user-last first and newest activity first."""

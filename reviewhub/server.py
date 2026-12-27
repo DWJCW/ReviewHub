@@ -19,9 +19,15 @@ STATIC = {"/": ("index.html", "text/html; charset=utf-8"),
           "/i18n.js": ("i18n.js", "text/javascript; charset=utf-8"),
           "/app.js": ("app.js", "text/javascript; charset=utf-8")}
 CSP = (f"default-src 'none'; script-src 'self' '{SCRIPT_HASH}'; style-src 'self' '{STYLE_HASH}'; "
-       "img-src data:; frame-src 'self'; connect-src 'self'; media-src blob:; "
+       "img-src data: blob:; frame-src 'self'; connect-src 'self'; media-src blob:; "
        "object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
 LIMIT = 12 * 1024 * 1024
+def request_limit(path):
+    if path in ('/api/agent/stage_resource', '/api/agent/publish_bundle', '/api/agent/publish_document'):
+        return 24 * 1024**2
+    return LIMIT
+
+
 LIBRARY = re.compile(r"/(?:\?(?:doc=[A-Za-z0-9_-]{1,80}|workspace=[a-z0-9][a-z0-9_-]{0,47}))?")
 DOC = r"/api/docs/([A-Za-z0-9_-]{1,80})"
 
@@ -61,11 +67,13 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass  # No titles, URL parameters, credentials or audio in console.
 
-    def _send(self, status, body, mime=None):
+    def _send(self, status, body, mime=None, disposition=None):
         if not mime:
             body = json.dumps(body, ensure_ascii=False).encode()
             mime = "application/json; charset=utf-8"
         self.send_response(status)
+        if disposition:
+            self.send_header("Content-Disposition", disposition)
         self.send_header("Content-Type", mime)
         if getattr(self, "set_cookie", None):
             self.send_header("Set-Cookie", self.set_cookie)
@@ -153,12 +161,13 @@ class Handler(BaseHTTPRequestHandler):
             if page.endswith(".css"):
                 return self._send(200, (ROOT/"install.css").read_bytes(), "text/css; charset=utf-8")
             return self._send(200, (ROOT/"install.js").read_bytes(), "text/javascript; charset=utf-8")
-        if remote and not post and page in ("/install", "/install/reviewhub.pyz", "/install/skill"):
+        if remote and not post and page in ("/install", "/install/reviewhub.pyz", "/install/skill", "/install/reviewhub-skill.zip", "/install/reviewhub.sha256"):
             from .distribution import payload
             content, mime = payload(page, origin)
-            if page.endswith(".pyz"):
-                self.send_header("Content-Disposition", 'attachment; filename="reviewhub.pyz"')
-            return self._send(200, content, mime)
+            disposition = None
+            if page.endswith((".zip", ".pyz")):
+                disposition = f'attachment; filename="{page.split("/")[-1]}"'
+            return self._send(200, content, mime, disposition)
         if remote:
             # Serve verifies the identity on every request. There is no private
             # session to mint, renew or revoke, even for a stale cookie.
@@ -176,8 +185,11 @@ class Handler(BaseHTTPRequestHandler):
                                         "workspaces": store.list_workspaces(), "answers": bool(answers)})
             if m := re.fullmatch(DOC + r"(?:\?version=([1-9][0-9]{0,8}))?", self.path):
                 doc = store.get(m[1], int(m[2]) if m[2] else None)
-                doc["frame"] = frame(doc.pop("html"))
+                doc["frame"] = frame(doc.pop("html"), doc.get("files", []), private=remote)
                 return self._send(200, doc)
+            if m := re.fullmatch(DOC + r"/files/([1-9][0-9]{0,8})/([a-f0-9]{64})", self.path):
+                content = store.resource(m[1], int(m[2]), m[3])
+                return self._send(200, content, "application/octet-stream", "attachment")
             if m := re.fullmatch(r"/api/audio/([a-f0-9]{32})", self.path):
                 mime, content = store.audio(m[1])
                 return self._send(200, content, mime)
@@ -192,7 +204,7 @@ class Handler(BaseHTTPRequestHandler):
                 or len(h.get_all("Content-Length", [])) != 1):
             return self._error(400, "需要 JSON 请求和明确的长度")
         length = int(h["Content-Length"])
-        if not 0 < length <= LIMIT:
+        if not 0 < length <= request_limit(self.path):
             return self._error(413, "请求过大")
         data = json.loads(self.rfile.read(length).decode("utf-8"))
         if not isinstance(data, dict):

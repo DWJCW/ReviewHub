@@ -96,7 +96,16 @@ printf '%s\n' '<h1>Field notes</h1><p>We counted six swifts at dawn.</p>' |
   python3 -m reviewhub publish field-notes - --title "Field notes" --base 1
 ```
 
-The base version protects newer work from stale edits. Upload a self-contained UTF-8 HTML file up to 4 MiB. ReviewHub stores the source and shows a restricted reading copy with headings, lists, tables, collapsible sections and embedded PNG, JPEG or WebP images. Author scripts, custom styles and external resources are excluded from the reader. [PDF annotations are planned](https://github.com/DWJCW/ReviewHub/issues/1).
+The base version protects newer work from stale edits. Upload a self-contained UTF-8 HTML file up to 10 MiB. ReviewHub stores the source and shows a restricted reading copy with headings, lists, tables, collapsible sections and embedded PNG, JPEG or WebP images. Author scripts, custom styles and external resources are excluded from the reader. [PDF annotations are planned](https://github.com/DWJCW/ReviewHub/issues/1).
+
+Prefer separate PNG, JPEG and WebP images in `assets/` alongside the HTML. Put downloads in `attachments/`. Only explicitly referenced files are collected. Use plain filenames without traversal or symlinks. Each file may be up to 16 MiB, with 200 files and 100 MiB total per revision.
+
+```html
+<img src="assets/chart.png" alt="Experiment results">
+<a href="attachments/example.zip" download>Sample files</a>
+```
+
+Preview with `rh sync` or use `rh publish reviews/report/index.html`. The client skips known SHA-256 digests. Changing a file creates a new revision. Treat downloads as untrusted. The private install page offers an official standalone Skill ZIP. Run `rh update` to refresh the client and Skill, or rerun the installation command on older clients.
 
 ## Work through feedback
 

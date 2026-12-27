@@ -306,7 +306,11 @@ async function test() {
       assert.equal(native.params.prompt[1].mimeType,'audio/wav');
       assert.equal(Buffer.from(native.params.prompt[1].data,'base64').subarray(0,4).toString(),'RIFF');
     }
-    fs.writeFileSync(path.join(dir,'new.html'),'<h1>修订版</h1><script>parent.location="https://invalid.test"</script><img src="https://invalid.test/x" onerror="alert(1)">');
+    fs.mkdirSync(path.join(dir,'attachments'));
+    fs.mkdirSync(path.join(dir,'assets'));
+    fs.writeFileSync(path.join(dir,'attachments','notes.txt'),'version two');
+    fs.writeFileSync(path.join(dir,'assets','sample.png'),Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=','base64'));
+    fs.writeFileSync(path.join(dir,'new.html'),'<img src="assets/sample.png"><a href="attachments/notes.txt" download>Notes</a><h1>修订版</h1><script>parent.location="https://invalid.test"</script><img src="https://invalid.test/x" onerror="alert(1)">');
     execFileSync(py,[...args,'publish','first-review',path.join(dir,'new.html'),'--title','修订版','--base','1']);
     await page.click('#reload');
     await page.locator('#version option[value="2"]').waitFor({state:'attached'});
@@ -314,7 +318,14 @@ async function test() {
     await frame.getByText('修订版').waitFor();
     assert.equal(await page.locator('#threads article').count(),0);
     assert.equal(await frame.locator('script').count(),1);
-    assert.equal(await frame.locator('img').count(),0);
+    assert.equal(await frame.locator('img').count(),1);
+    await frame.locator('img[src]').waitFor({state:'attached',timeout:6000});
+    await frame.locator('img').evaluate(img=>img.decode());
+    const pendingDownload = page.waitForEvent('download');
+    await frame.getByRole('button',{name:/notes.txt/}).click();
+    const fileDownload = await pendingDownload;
+    assert.equal(fileDownload.suggestedFilename(),'notes.txt');
+    assert.equal(fs.readFileSync(await fileDownload.path(),'utf8'),'version two');
     await page.selectOption('#version','1');
     await para.waitFor();
     await page.setViewportSize({width:390,height:844});
