@@ -50,9 +50,10 @@ function toast(message) {
 function view(selector) {
   for (const node of document.querySelectorAll('.center,main,#library')) node.hidden = node !== $(selector);
   document.body.classList.toggle('reading', selector === 'main');
-  $('#outline').hidden = $('#fontBtn').hidden = $('#panelBtn').hidden = selector !== 'main';
+  $('#fontBtn').hidden = $('#panelBtn').hidden = selector !== 'main';
   $('#actions').hidden = !['main','#library'].includes(selector);
-  $('#versionPick').hidden = $('#home').hidden = $('#articleTitle').hidden = $('#export').hidden = selector !== 'main';
+  $('#home').disabled = $('#actions').hidden;
+  $('#versionPick').hidden = $('#articleTitle').hidden = $('#export').hidden = selector !== 'main';
   $('#articleSpace').hidden = selector !== 'main';
   $('#reload').title = selector === 'main' ? tr('refreshReader') : tr('refreshLibrary');
   $('#reload').setAttribute('aria-label', $('#reload').title);
@@ -144,19 +145,117 @@ function pressed(attr, value) {
   document.querySelectorAll('[data-' + attr + ']').forEach(node =>
     node.setAttribute('aria-pressed', String(node.dataset[attr] === value)));
 }
+const main = $('main'), outline = $('#outline'), toc = $('#chapters');
+const tocButton = $('#tocBtn'), commentsTab = $('#commentsTab');
+function showOutline(open) {
+  toc.hidden = !open;
+  tocButton.setAttribute('aria-expanded', String(open));
+  if (open && pdfReader) pdfBookmarks(pdfReader);
+  layoutPanels();
+}
+function showComments(open) {
+  main.classList.toggle('focus', !open);
+  $('#panelBtn').setAttribute('aria-pressed', String(!open));
+  if (!mobile.matches) $('#toggle').setAttribute('aria-expanded', String(open));
+  layoutPanels();
+}
 function drawer(open) {
-  panel.classList.toggle('expanded', open);
-  $('#toggle').setAttribute('aria-expanded', String(open || !mobile.matches));
+  if (mobile.matches && open) showOutline(false);
+  panel.classList.toggle('expanded', open && mobile.matches);
+  $('#toggle').setAttribute('aria-expanded', String(mobile.matches ? open : !main.classList.contains('focus')));
 }
-function responsive() {
-  $('#toggle').disabled = !mobile.matches;
-  drawer(false);
-}
-mobile.addEventListener('change', responsive);
-responsive();
-$('#toggle').onclick = () => drawer(!panel.classList.contains('expanded'));
+tocButton.onclick = () => showOutline(toc.hidden);
+$('#panelBtn').onclick = () => showComments(main.classList.contains('focus'));
+commentsTab.onclick = () => { showComments(true); $('#toggle').focus(); };
+$('#toggle').onclick = () => {
+  if (mobile.matches) drawer(!panel.classList.contains('expanded'));
+  else { showComments(false); commentsTab.focus(); }
+};
 $('#close').onclick = () => drawer(false);
 $('#compose').onclick = () => { drawer(true); body.focus(); };
+mobile.addEventListener('change', () => { drawer(false); showOutline(false); });
+
+// Keep preferred widths separate from the limits imposed by a smaller window.
+function resizablePanel(element, min, direction, collapse) {
+  const handle = element.querySelector('.splitter');
+  const key = 'reviewhub-width-' + element.id;
+  let preferred;
+  try {
+    const saved = Number(localStorage.getItem(key));
+    if (Number.isFinite(saved) && saved >= min) preferred = saved;
+  } catch {}
+  let start, max;
+  function size(width) {
+    element.style.setProperty('--width', width+'px');
+    handle.setAttribute('aria-valuenow',width);
+  }
+  const clamp = width => Math.max(min,Math.min(max,width));
+  function fit(fallback, limit) {
+    max = limit;
+    handle.setAttribute('aria-valuemin',min);
+    handle.setAttribute('aria-valuemax',max);
+    size(clamp(preferred || fallback));
+  }
+  function commit(width) {
+    if (width < min/2) return collapse();
+    preferred = clamp(width);
+    try { localStorage.setItem(key,preferred); } catch {}
+    layoutPanels();
+  }
+  const dragged = e => Math.round(start.width + direction*(e.clientX-start.x));
+  handle.onpointerdown = e => {
+    if (e.button !== 0 || start) return;
+    handle.setPointerCapture(e.pointerId);
+    start = {id:e.pointerId,x:e.clientX,width:element.offsetWidth};
+    handle.classList.add('dragging');
+  };
+  handle.onpointermove = e => {
+    if (start?.id !== e.pointerId) return;
+    const width = dragged(e);
+    size(clamp(width));
+    // Slide the panel offscreen below its usable width without squeezing the controls.
+    element.style.setProperty('--slide', Math.min(0,Math.max(0,width)-min)+'px');
+    element.classList.toggle('collapsing',width < min/2);
+  };
+  handle.onlostpointercapture = handle.onpointerup = e => {
+    if (start?.id !== e.pointerId) return;
+    const width = dragged(e);
+    const moved = width !== start.width;
+    start = null;
+    element.style.removeProperty('--slide');
+    handle.classList.remove('dragging');
+    element.classList.remove('collapsing');
+    if (e.type === 'pointerup' && moved) commit(width);
+    else layoutPanels();
+  };
+  handle.onkeydown = e => {
+    if (!['ArrowLeft','ArrowRight','Enter'].includes(e.key)) return;
+    e.preventDefault();
+    if (e.key === 'Enter') return collapse();
+    commit(element.offsetWidth + direction*(e.key === 'ArrowLeft' ? -16 : 16));
+  };
+  return {fit,min,get preferred() { return preferred; }};
+}
+const left = resizablePanel(outline,200,1, () => { showOutline(false); tocButton.focus(); });
+const right = resizablePanel(panel,300,-1, () => { showComments(false); commentsTab.focus(); });
+function layoutPanels() {
+  if (mobile.matches) {
+    left.fit(310,innerWidth-36);
+    return;
+  }
+  // Leave space for the article even with both sides open.
+  const available = innerWidth - Math.min(460, Math.floor(innerWidth*.34));
+  const tab = 40;
+  const defaultWidth = Math.max(362,Math.min(454,Math.round(innerWidth*.3)));
+  const comments = main.classList.contains('focus') ? tab :
+    Math.min(available-(toc.hidden ? tab : left.min),right.preferred || defaultWidth);
+  const contents = toc.hidden ? tab : Math.min(available-comments,left.preferred || 280);
+  right.fit(defaultWidth,available-contents);
+  left.fit(280,available-comments);
+}
+window.addEventListener('resize',layoutPanels);
+layoutPanels();
+drawer(false);
 function pickQuote(value) {
   anchor = value;
   if (!value.exact) frame.contentWindow?.postMessage({type:"clear"}, "*");
@@ -181,7 +280,7 @@ function offerSelection(value, rect) {
   const x = left + width/2 + (doc.pdf ? 0 : bounds.left);
   const y = doc.pdf ? 0 : bounds.top;
   if (bottom+y < bounds.top || top+y > bounds.bottom) return;
-  showOutline(false);
+  if (mobile.matches) showOutline(false);
   pendingSelection = value;
   selectionTools.hidden = false;
   const w = selectionTools.offsetWidth, h = selectionTools.offsetHeight;
@@ -206,8 +305,7 @@ function chooseAction(action) {
   }
   pickQuote(value);
   pressed('tag',tag=action);
-  $('main').classList.remove('focus');
-  $('#panelBtn').setAttribute('aria-pressed','false');
+  showComments(true);
   drawer(true);
   body.focus();
 }
@@ -225,15 +323,6 @@ document.addEventListener('pointerdown',e => {
 });
 document.addEventListener('keydown',e => { if (e.key==='Escape') dismissSelection(); });
 window.addEventListener('resize',dismissSelection);
-const toc = $('#chapters');
-function showOutline(show) {
-  toc.hidden = !show;
-  $('#tocBtn').setAttribute('aria-expanded', String(show));
-}
-$('#tocBtn').onclick = () => {
-  showOutline(toc.hidden);
-  if (!toc.hidden && pdfReader) pdfBookmarks(pdfReader);
-};
 async function pdfBookmarks(reader) {
   const content = el('div',tr('pdfLoad'),'bookmarkInfo');
   toc.replaceChildren(articleWorkspace(),content);
@@ -245,8 +334,7 @@ async function pdfBookmarks(reader) {
     }
     const buttons = entries.map(({title,depth,dest}) => {
       const button = btn(title,null,()=>{
-        showOutline(false);
-        drawer(false);
+        if (mobile.matches) showOutline(false);
         reader.goTo(dest);
       });
       button.style.paddingLeft = 11+Math.min(depth,6)*14+'px';
@@ -256,7 +344,9 @@ async function pdfBookmarks(reader) {
     content.replaceWith(...buttons);
   } catch { content.textContent = tr('bookmarkError'); }
 }
-document.addEventListener('click', e => { if(!$('#outline').contains(e.target)) showOutline(false); });
+document.addEventListener('pointerdown', e => {
+  if (mobile.matches && !toc.hidden && !outline.contains(e.target)) showOutline(false);
+});
 document.addEventListener('keydown', e => { if(e.key === 'Escape') showOutline(false); });
 $('#fontBtn').onclick = function () {
   const large = this.getAttribute('aria-pressed') !== 'true';
@@ -264,10 +354,6 @@ $('#fontBtn').onclick = function () {
   this.title = large ? tr('normal') : tr('larger');
   this.setAttribute('aria-label',this.title);
   frame.contentWindow.postMessage({type:'size',large}, '*');
-};
-$('#panelBtn').onclick = function () {
-  const only = $('main').classList.toggle('focus');
-  this.setAttribute('aria-pressed',String(only));
 };
 function jump(value, item) {
   for (const other of list.children) other.classList.toggle('selected',item === other);
@@ -294,8 +380,7 @@ window.addEventListener('message', e => {
     return;
   }
   if (e.data?.type === 'thread' && !busy && doc?.comments.some(c=>c.id===e.data.id)) {
-    $('main').classList.remove('focus');
-    $('#panelBtn').setAttribute('aria-pressed','false');
+    showComments(true);
     filter='all';
     render();
     drawer(true);
@@ -312,8 +397,7 @@ window.addEventListener('message', e => {
     [tr('backToTop'),...e.data.titles.slice(0,100)].forEach((label,n)=>{
       if(typeof label !== 'string') return;
       const action = btn(label.slice(0,96),null,()=>{
-        showOutline(false);
-        drawer(false);
+        if (mobile.matches) showOutline(false);
         frame.contentWindow.postMessage({type:'chapter',index:n-1},'*');
       });
       action.prepend(el('span',n ? String(n).padStart(2,'0') : '↑'));
@@ -613,11 +697,8 @@ function showLibrary(error) {
     list.querySelectorAll('audio').forEach(a => a.pause());
     urls.splice(0).forEach(url => URL.revokeObjectURL(url));
     list.replaceChildren();
-    toc.replaceChildren();
-    showOutline(false);
     mountFrame('');
-    $('main').classList.remove('focus');
-    $('#panelBtn').setAttribute('aria-pressed','false');
+    showComments(true);
   }
   view('#library');
   document.title = tr('library') + ' · ReviewHub';
@@ -704,7 +785,10 @@ async function load(id, version, code, selected = workspace) {
     }
   } finally { lock(false); }
 }
-$('#home').onclick = () => load();
+$('#home').onclick = () => {
+  if (doc) load();
+  else $('#library').scrollTop = 0;
+};
 window.addEventListener('popstate', () => {
   if (!$('#auth').hidden) return;
   if (busy) { syncRoute(doc?.id); return; }
@@ -1240,8 +1324,8 @@ document.addEventListener('reviewhub-language', () => {
   if (doc) {
     frame.title = tr('documentContent');
     const first = toc.querySelector('button');
-    if (doc.pdf) showOutline(false);
-    else if (first) first.lastChild.nodeValue = tr('backToTop');
+    if (doc.pdf && !toc.hidden) pdfBookmarks(pdfReader);
+    else if (!doc.pdf && first) first.lastChild.nodeValue = tr('backToTop');
     $('#scope').textContent = anchor.exact ? tr('selection') : tr('whole');
     $('#compose span').textContent = anchor.exact ? tr('commentSelection') : tr('write');
     controls();

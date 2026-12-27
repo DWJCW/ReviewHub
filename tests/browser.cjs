@@ -60,6 +60,7 @@ async function answerTest(browser) {
       for (const width of [320,360,390]) {
         await page.setViewportSize({width,height:844});
         assert(await page.isVisible('#connection'));
+        assert(await page.isVisible('#home b'));
         assert(await page.locator('header').evaluate(h=>h.scrollWidth<=h.clientWidth),lang+' header at '+width);
       }
     }
@@ -141,7 +142,7 @@ async function workspaceTest(page, snap) {
   await page.locator('.reply').waitFor();
   await page.click('#tocBtn');
   await page.getByText('research',{exact:true}).and(page.locator('.chapterSpace code')).waitFor();
-  await page.click('#home');
+  await page.click('#home b');
   await page.locator('#library').waitFor();
   assert.equal(new URL(page.url()).search,'?workspace=research');
   await page.goBack();
@@ -226,6 +227,67 @@ async function rangeTest(page,dir) {
   await page.click('#home');
 }
 
+async function dragPanel(page, selector, dx) {
+  const handle = page.locator(selector+' .splitter');
+  await handle.hover();
+  const box = await handle.boundingBox();
+  const x = box.x+box.width/2, y = box.y+box.height/2;
+  await page.mouse.move(x,y);
+  await page.mouse.down();
+  await page.mouse.move(x+dx,y,{steps:8});
+  await page.mouse.up();
+}
+
+async function sidePanelTest(page, snap) {
+  const width = async selector => (await page.locator(selector).boundingBox()).width;
+  const outline = page.locator('#chapters');
+  const initial = await width('#reader');
+  await page.click('#tocBtn');
+  assert.equal(await page.locator('#chapters button').count(),4);
+  assert(await width('#reader') < initial);
+  const left = await width('#outline'), right = await width('aside');
+  await dragPanel(page,'#outline',50);
+  assert.equal(await width('#outline'),left+50);
+  await dragPanel(page,'aside',-70);
+  assert.equal(await width('aside'),right+70);
+  assert.equal(await width('#reader'),1360-left-right-120);
+  await snap('both-sides');
+  await page.locator('#chapters button').last().click();
+  assert(await outline.isVisible());
+  await page.locator('#chapters button').first().click();
+  await page.fill('#body','draft');
+  page.once('dialog', dialog => dialog.dismiss());
+  await page.click('#home b');
+  assert(await page.isVisible('main'));
+  await dragPanel(page,'aside',right+60);
+  assert(!await page.isVisible('aside'));
+  assert(await outline.isVisible());
+  await page.click('#commentsTab');
+  assert.equal(await width('aside'),right+70);
+  assert.equal(await page.inputValue('#body'),'draft');
+  await page.fill('#body','');
+  await dragPanel(page,'#outline',-left-40);
+  assert(!await outline.isVisible());
+  await page.click('#tocBtn');
+  assert.equal(await width('#outline'),left+50);
+  await page.setViewportSize({width:860,height:760});
+  await page.waitForFunction(() => document.querySelector('#reader').offsetWidth >= 290);
+  await snap('both-narrow');
+  await page.setViewportSize({width:1360,height:860});
+  await page.click('#tocBtn');
+  assert(!await outline.isVisible());
+  await page.click('#toggle');
+  assert(!await page.isVisible('aside'));
+  await snap('both-closed');
+  await page.click('#commentsTab');
+  await page.press('aside .splitter','ArrowRight');
+  assert.equal(await width('aside'),right+54);
+  await dragPanel(page,'aside',right+54-300);
+  assert.equal(await width('aside'),300);
+  await snap('narrow-comments');
+  await dragPanel(page,'aside',300-right);
+}
+
 async function test() {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(),'review-qa-'));
   const args = ['-m','reviewhub','--data',dir];
@@ -288,12 +350,10 @@ async function test() {
     await page.reload();
     await para.waitFor();
 
+    assert.equal(await page.locator('header #home.brand').innerText(),'ReviewHub');
+    assert.equal(await page.locator('header').getByText('文档库',{exact:true}).count(),0);
     await snap('reader');
-    await page.click('#tocBtn');
-    assert.equal(await page.locator('#chapters button').count(),4);
-    await page.locator('#chapters button').last().click();
-    await page.click('#tocBtn');
-    await page.locator('#chapters button').first().click();
+    await sidePanelTest(page,snap);
     await page.click('#fontBtn');
     await page.frames()[1].waitForFunction(()=>document.documentElement.classList.contains('large'));
     await page.click('#fontBtn');
@@ -449,6 +509,13 @@ async function test() {
     await page.locator('#toast').waitFor({state:'hidden'});
     assert(!await page.locator('#filters').isVisible());
     await snap('mobile');
+    await page.click('#tocBtn');
+    await snap('mobile-outline');
+    await page.locator('#reader').click({position:{x:380,y:120}});
+    assert(!await page.isVisible('#chapters'));
+    await page.click('#tocBtn');
+    await page.locator('#chapters button').first().click();
+    assert(!await page.isVisible('#chapters'));
     await page.click('#toggle');
     await page.locator('.reply').waitFor();
     await snap('mobile-thread');
@@ -462,7 +529,8 @@ async function test() {
       await snap('mobile-thread-'+lang);
     }
     assert(await page.evaluate(()=>document.body.scrollWidth<=innerWidth));
-    await page.click('#home');
+    const logo = await page.locator('#home svg').boundingBox();
+    await page.mouse.click(logo.x+logo.width/2,logo.y+logo.height/2);
     await page.locator('#library').waitFor();
     await snap('mobile-library');
     assert(await page.evaluate(()=>document.body.scrollWidth<=innerWidth));
@@ -493,6 +561,7 @@ async function test() {
     await page.getByRole('button',{name:'Chapter 14',exact:true}).click();
     await pdfPage(14).getByText('Repeat').waitFor();
     await page.waitForFunction(()=>document.querySelector('#pdfView input').value==='14');
+    assert(await page.isVisible('#chapters'));
     assert.equal(await pdfPage(1).locator('canvas').count(),0);
     const selectPDF = n=>pdfPage(n).getByText('Repeat').dblclick();
     await selectPDF(14);

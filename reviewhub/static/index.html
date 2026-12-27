@@ -45,7 +45,6 @@
 <symbol id="check" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="m8 12 3 3 5-6"/></symbol>
 <symbol id="reply" viewBox="0 0 24 24"><path d="m9 5-6 6 6 6M3 11h10q8 0 8 8"/></symbol>
 <symbol id="play" viewBox="0 0 24 24"><path d="M6 4v16l13-8Z"/></symbol>
-<symbol id="backIcon" viewBox="0 0 24 24"><path d="m10 5-7 7 7 7M3 12h18"/></symbol>
 <symbol id="searchIcon" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="7"/><path d="m16 16 5 5"/></symbol>
 <symbol id="docIcon" viewBox="0 0 24 24"><path d="M13 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9Z"/><path d="M13 2v7h7M8 13h8m-8 4h5"/></symbol>
 <symbol id="nextIcon" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></symbol>
@@ -57,9 +56,7 @@
 <symbol id="externalIcon" viewBox="0 0 24 24"><path d="M10 6H5a2 2 0 0 0-2 2v11a2 2 0 0 0 2 2h11a2 2 0 0 0 2-2v-5M14 3h7v7m0-7L10 14"/></symbol>
 </svg>
 <header>
-<div class="brand"><svg><use href="#brand"/></svg><b>ReviewHub</b></div>
-<button id="home" title="返回文档库" hidden><svg><use href="#backIcon"/></svg>文档库</button>
-<div id="outline" hidden><button id="tocBtn" aria-label="章节目录" aria-expanded="false" title="章节目录"><svg><use href="#toc"/></svg><span>章节目录</span></button><div id="chapters" hidden></div></div>
+<button class="brand" id="home" title="返回文档库" disabled><svg><use href="#brand"/></svg><b>ReviewHub</b></button>
 <span id="articleSpace" hidden></span>
 <span id="articleTitle" hidden></span>
 <div class="pick" id="versionPick" hidden><select id="version" aria-label="选择版本"></select><svg><use href="#down"/></svg></div>
@@ -165,11 +162,18 @@
   </form>
 </dialog>
 <main hidden>
+<section id="outline" aria-label="章节目录">
+<button id="tocBtn" aria-label="章节目录" aria-controls="chapters" aria-expanded="false" title="章节目录"><svg><use href="#toc"/></svg><span>章节目录</span><svg class="chevron"><use href="#nextIcon"/></svg></button>
+<div id="chapters" hidden></div>
+<div class="splitter" role="separator" tabindex="0" aria-label="章节目录" aria-orientation="vertical" aria-controls="chapters"></div>
+</section>
 <section id="reader" aria-label="文章"><div id="pdfView" hidden></div><iframe title="文章内容" sandbox="allow-scripts" referrerpolicy="no-referrer" allow="microphone 'none'; camera 'none'; geolocation 'none'"></iframe></section>
 <div id="selectionTools" role="group" aria-label="选文批注" hidden></div>
-<aside aria-label="批注">
+<button id="commentsTab" aria-controls="comments" aria-expanded="false" title="批注"><svg><use href="#note"/></svg><span>批注</span></button>
+<aside id="comments" aria-label="批注">
+<div class="splitter" role="separator" tabindex="0" aria-label="批注" aria-orientation="vertical" aria-controls="comments"></div>
 <div class="heading">
-<button id="toggle" aria-expanded="false"><svg><use href="#note"/></svg>批注 <span id="count"></span></button>
+<button id="toggle" aria-expanded="false"><svg><use href="#note"/></svg>批注 <span id="count"></span><svg class="chevron"><use href="#nextIcon"/></svg></button>
 <button id="compose"><svg><use href="#pen"/></svg><span>写批注</span></button>
 <button id="close" aria-label="收起批注"><svg><use href="#down"/></svg></button>
 </div>
