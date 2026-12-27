@@ -9,10 +9,9 @@ from pathlib import Path
 import re
 import sys
 
-from .client import Client, HOME, ORIGIN, OneThread, folder, write
-from .store import Conflict, _doc, _workspace
+from .client import Client, ORIGIN, TOOLS, OneThread, folder, write
 from .mcp import _validate
-from .client import TOOLS
+from .store import Conflict, _doc, _workspace
 
 
 def _project_path(home, root):
@@ -65,10 +64,14 @@ def _prepare(path, root, workspace, state, doc_id=None, title=None, base=None):
     source=path.read_bytes().decode('utf-8-sig')
     match=re.search(r'<title[^>]*>([^<]{1,256})</title>',source,re.I)
     inferred=match.group(1).strip()[:160] if match else stem
-    job=dict(workspace=workspace,doc_id=doc_id,title=title or old.get('title') or inferred,
-                    html=source,base_version=base if base is not None else old.get('version',0))
-    _validate(TOOLS["publish_document"]["inputSchema"],job)
-    return rel,job
+    job = dict(workspace=workspace, doc_id=doc_id, title=title or old.get('title') or inferred,
+               html=source, base_version=base if base is not None else old.get('version', 0))
+    try:
+        _validate(TOOLS["publish_document"]["inputSchema"], job)
+    except ValueError as exc:
+        reason = "HTML 文件为空" if not source.strip() else str(exc)
+        raise ValueError(f"{rel} · {reason}") from None
+    return rel, job
 
 
 def project(client,args):

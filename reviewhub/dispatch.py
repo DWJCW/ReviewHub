@@ -165,8 +165,8 @@ class _RPC:
         return self.body.strip()
 
 
-async def _invoke(provider, cwd, blocks, timeout):
-    binary = shutil.which(provider)
+async def _invoke(provider, cwd, blocks, timeout, *, executable=None):
+    binary = executable or shutil.which(provider)
     if not binary:
         raise ValueError(f"未找到 {provider} 客户端")
     # Exclude project-specific variables and unrelated credentials.

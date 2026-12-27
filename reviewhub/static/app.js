@@ -656,7 +656,7 @@ function replyNode(r) {
 
 // One in-flight job per discussion. A status retry must not submit a second question.
 const answerJobs = new Map(), answerDialog = $('#answerDialog');
-let answerConsent = false;
+let answerConsent = null;
 const canAsk = c => direct && answersEnabled && c.status === 'open' && c.tag === 'question' &&
   c.replies.at(-1)?.author !== 'agent';
 const answerKey = (d,c) => [spaceFor(d).id,d.id,d.version,c.id].join('/');
@@ -679,7 +679,7 @@ function paintAnswer(c,item) {
   const label = job?.pending ? '回答中' : job?.done ? '查看回答' : job?.error ? '重试' : 'AI 回答';
   const button = btn(label,'spark',() => ask(c),'aiAnswer');
   button.disabled = !!job?.pending;
-  button.title = job?.pending ? '正在等待 Codex 回答，可继续阅读' : '通过 审阅服务器 的 Codex 客户端向 OpenAI 模型提问';
+  button.title = job?.pending ? '正在等待 Codex 回答，可继续阅读' : '通过审阅服务器上的 Codex 客户端向 OpenAI 模型提问';
   slot.append(button);
   if (job?.error) message.textContent = job.error;
 }
@@ -694,13 +694,13 @@ function updateAnswer(job, refresh = false) {
 }
 function ask(c) {
   if (!canAsk(c) || busy || !doc?.comments.includes(c)) return;
-  if (answerConsent) return startAnswer(c);
+  if (answerConsent === answerKey(doc,c)) return startAnswer(c);
   $('#answerPreview').textContent = c.replies.at(-1)?.body || c.body || '语音提问';
   $('#cancelAnswer').onclick = () => answerDialog.close();
   $('#confirmAnswer').onclick = () => {
     answerDialog.close();
     if (!doc?.comments.includes(c) || !canAsk(c)) return;
-    answerConsent = true;
+    answerConsent = answerKey(doc,c);
     startAnswer(c);
   };
   answerDialog.showModal();

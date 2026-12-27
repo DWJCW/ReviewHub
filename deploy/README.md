@@ -54,3 +54,11 @@ The installed MCP and CLI use the device's Tailscale identity over HTTPS. The de
 ## Maintenance
 
 Run `.venv/bin/python -m reviewhub backup /path/to/private/new.sqlite3` before updating. Restore to an empty directory owned by the host account with permissions 0700. Inspect a copy with `--data DIR list` before switching. Never replace a live database or its write-ahead log. Keep backups and local caches outside version control.
+
+## Optional question answers
+
+The private gateway keeps web AI off by default. To opt in, use a trusted, authenticated Codex executable at `~/.local/bin/codex` on the Linux host. Put `Environment=REVIEWHUB_ANSWERS=1` under `[Service]` in a user systemd override for reviewhub-private.service. Set `Environment=REVIEWHUB_CODEX_MODEL=your-model-id` to select an audio-capable model you have tested with this client. Restart that service. Remove the opt-in and restart to disable it.
+
+A click on an open question prompts for confirmation. Follow-ups in the same discussion can be submitted directly until reload or another question is confirmed. The host's Codex client sends the title, version, selected text, up to 16,000 characters of the article, the question, up to six recent replies and any attached recording to the configured model service. This may incur charges. Browser recordings may require FFmpeg on the host. No transcription fallback is performed.
+
+The service requests a read-only ephemeral turn with tools disabled and appends one text reply. It does not publish revisions or resolve threads. Jobs are kept in memory and completed replies are persisted. If a process fails after model processing but before saving a reply, retrying could incur another charge.
