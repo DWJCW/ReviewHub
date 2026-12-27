@@ -40,16 +40,17 @@
   });
 
   // Text offsets and DOM ranges refer to the immutable reading copy.
-  let indexed, marks = [];
-  function index() {
-    if (indexed) return indexed;
+  let indexed, legacy, marks = [];
+  function index(omitMath = false) {
     const nodes = [], iter = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
     let start = 0, node;
     while ((node = iter.nextNode())) {
+      if (omitMath && node.parentElement.closest("math")) continue;
       if (node.length) nodes.push({start,node});
       start += node.length;
     }
-    return indexed = {nodes,text:document.body.textContent};
+    const text = omitMath ? nodes.map(item => item.node.data).join("") : document.body.textContent;
+    return {nodes,text};
   }
   function boundary(nodes, pos) {
     let low = 0, high = nodes.length;
@@ -62,9 +63,13 @@
   }
   function locate({exact,prefix="",suffix="",blockId=""}) {
     if (!exact || typeof exact !== "string") return;
-    const {text,nodes} = index();
+    indexed ??= index();
     const query = prefix + exact + suffix;
-    const i = text.indexOf(query);
+    let i = indexed.text.indexOf(query);
+    // Older reading copies omitted math from both the quote and its context.
+    const omitMath = i < 0 && document.querySelector("math") !== null;
+    const {text,nodes} = omitMath ? (legacy ??= index(true)) : indexed;
+    if (omitMath) i = text.indexOf(query);
     if (i < 0 || text.indexOf(query,i+1) !== -1) return;
     const start = i + prefix.length, end = start + exact.length;
     const a = boundary(nodes,start), b = boundary(nodes,end-1);
@@ -72,7 +77,8 @@
     const range = document.createRange();
     range.setStart(a.node,start-a.start);
     range.setEnd(b.node,end-b.start);
-    if (range.toString() !== exact) return;
+    // A legacy range can now contain formulas between its endpoints.
+    if (!omitMath && range.toString() !== exact) return;
     if (blockId) {
       let target = a.node.parentElement;
       while (target && target.dataset.blockId !== blockId) target = target.parentElement;

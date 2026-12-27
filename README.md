@@ -96,7 +96,7 @@ printf '%s\n' '<h1>Field notes</h1><p>We counted six swifts at dawn.</p>' |
   python3 -m reviewhub publish field-notes - --title "Field notes" --base 1
 ```
 
-The base version protects newer work from stale edits. Upload a self-contained UTF-8 HTML file up to 10 MiB. ReviewHub stores the source and shows a restricted reading copy with headings, lists, tables, collapsible sections and embedded PNG, JPEG or WebP images. Author scripts, custom styles and external resources are excluded from the reader.
+The base version protects newer work from stale edits. Upload a self-contained UTF-8 HTML file up to 10 MiB. ReviewHub stores the source and shows a restricted reading copy with headings, lists, tables, collapsible sections, inline and display MathML, and embedded PNG, JPEG or WebP images. Author scripts, custom styles and external resources are excluded from the reader.
 
 Prefer separate PNG, JPEG and WebP images in `assets/` alongside the HTML. Put downloads in `attachments/`. Only explicitly referenced files are collected. Use plain filenames without traversal or symlinks. Each file may be up to 16 MiB, with 200 files and 100 MiB total per revision.
 
