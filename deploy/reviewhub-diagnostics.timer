@@ -1,0 +1,10 @@
+[Unit]
+Description=Check the ReviewHub private gateway each minute
+
+[Timer]
+OnStartupSec=30s
+OnUnitActiveSec=1min
+AccuracySec=3s
+
+[Install]
+WantedBy=timers.target

@@ -1,0 +1,11 @@
+[Unit]
+Description=Record ReviewHub private gateway and Tailscale status
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/Documents/ReviewHub
+ExecStart=%h/Documents/ReviewHub/.venv/bin/python -B -m reviewhub.diagnostics
+UMask=0077
+TimeoutStartSec=30
+NoNewPrivileges=true
+RestrictAddressFamilies=AF_UNIX

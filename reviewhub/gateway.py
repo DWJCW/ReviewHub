@@ -7,6 +7,7 @@ import asyncio
 from http.client import HTTPMessage
 from io import BytesIO
 import re
+import time
 from threading import BoundedSemaphore
 
 from .server import Handler, request_limit
@@ -50,12 +51,13 @@ def _reject(app, code):
 
 
 class Gateway:
-    def __init__(self, store, host, login, *, verify_peer, redirect_port=None):
+    def __init__(self, store, host, login, *, verify_peer, redirect_port=None, diagnostics=None):
         if not isinstance(host, str) or not _HOST.fullmatch(host):
             raise ValueError("需要完整的 Tailscale 主机名")
         if (not isinstance(login, str) or not re.fullmatch(r"[!-~]{1,254}", login)
                 or "," in login):
             raise ValueError("需要单个有效的 Tailscale 登录名")
+        self.diagnostics = diagnostics
         self.store = store
         self.host = host
         self.origin = "https://" + host
@@ -165,6 +167,8 @@ class Gateway:
             return
         if scope["type"] != "http":
             return
+        start = time.monotonic()
+        status, outcome = None, "interrupted"
         acquired = self._slots.acquire(blocking=False)
         try:
             try:
@@ -174,10 +178,17 @@ class Gateway:
             except Exception:
                 # Keep exception details, paths, headers and user content out of logs.
                 req = _reject(self, 500)
-            if req is not None:
+            if req is None:
+                outcome = "disconnect"
+            else:
+                status = req.status
                 await send({"type": "http.response.start", "status": req.status,
                             "headers": req.response_headers})
                 await send({"type": "http.response.body", "body": req.wfile.getvalue()})
+                outcome = "response" if acquired else "busy"
         finally:
             if acquired:
                 self._slots.release()
+            if self.diagnostics is not None:
+                await asyncio.to_thread(self.diagnostics.request, scope.get("method"), scope.get("path", ""),
+                                        status, outcome, round((time.monotonic() - start) * 1000))

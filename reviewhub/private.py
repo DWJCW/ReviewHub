@@ -112,6 +112,7 @@ def _start_route(stack, port, target, hostname):
 
 def run_private(store):
     import uvicorn
+    from .diagnostics import Diagnostics
     from .question import generate
     from .answers import Answers
     proc = daemon_process()
@@ -120,6 +121,7 @@ def run_private(store):
             listener.bind(("127.0.0.1", 0))
             listener.listen(32)
         app = Gateway(store, *identity(status()), redirect_port=redirect.getsockname()[1],
+                      diagnostics=Diagnostics(store.path.parent),
                       verify_peer=lambda client, server: owns_connection(proc, client, server))
         if os.environ.get("REVIEWHUB_ANSWERS") == "1":
             app.answers = Answers(store, lambda doc, item: generate(store, doc, item))
