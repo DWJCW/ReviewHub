@@ -31,6 +31,20 @@ class ProjectCLITests(unittest.TestCase):
 
     def transport(self, path, payload=None):
         self.requests.append((path, payload))
+        if path == "/api/pdf/start":
+            return self.store.start_pdf(**payload)
+        if path == "/api/pdf/finish":
+            return self.store.finish_pdf(**payload)
+        if path.startswith("/api/pdf/"):
+            _, _, _, token, part = path.split("/")
+            self.store.put_pdf(token, int(part), payload)
+            return {"ok": True}
+        if path.startswith("/api/docs/"):
+            _, _, _, doc_id, kind, version, part = path.split("/")
+            if kind == 'files':
+                return "application/octet-stream", self.store.resource(doc_id, int(version), part)
+            self.assertEqual(kind, 'pdf')
+            return "application/octet-stream", self.store.pdf_part(doc_id, int(version), int(part))
         if path.startswith("/api/audio/"):
             self.assertIsNone(payload)
             return self.store.audio(path.removeprefix("/api/audio/"))
@@ -53,6 +67,24 @@ class ProjectCLITests(unittest.TestCase):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(content, encoding="utf-8")
         return path
+
+    def test_pdf_publish_and_pull(self):
+        self.cli("bind", "default")
+        source = Path("论文.pdf")
+        data = b"%PDF-1.7\n" + bytes(1048576) + b"%%EOF"
+        source.write_bytes(data)
+        self.cli("publish", source.name, "--id", "paper")
+        self.cli("publish", source.name)
+        self.assertEqual(self.store.get("paper")["versions"], [1])
+        anchor = {"exact": "测试", "blockId": "pdf:2:17"}
+        self.store.comment("paper", 1, anchor, "请核对", "question")
+        source.write_bytes(data.replace(b"1.7", b"1.6"))
+        self.cli("publish", source.name)
+        self.assertEqual(self.store.get("paper")["versions"], [1,2])
+        review = self.client.call("pull_review", workspace="default", doc_id="paper", version=1)
+        self.assertEqual(Path(review["source"]).read_bytes(), data)
+        self.assertEqual(self.store.get("paper",1)["comments"][0]["anchor"]["blockId"], "pdf:2:17")
+        self.assertFalse(self.store.get("paper",2)["comments"])
 
     def test_bind_inherits_from_parent_until_repo_boundary(self):
         self.assertIsNone(self.cli("where")["workspace"])
@@ -278,6 +310,55 @@ class ProjectCLITests(unittest.TestCase):
         for version, value in [(1,b'one'),(2,b'two')]:
             key = self.store.get(doc,version)['files'][0]['digest']
             self.assertEqual(self.store.resource(doc,version,key),value)
+
+    def test_archive_includes_verified_files_and_reports_corruption(self):
+        self.cli("bind", "default")
+        self.file("reviews/a/index.html", '<a download href="attachments/report.zip">Data</a>')
+        path = self.file("reviews/a/attachments/report.zip", "one")
+        first, = self.cli("sync", "--apply")["documents"]
+        path.write_text("two")
+        self.cli("sync", "--apply")
+        self.client.call("pull_review", workspace="default", doc_id=first["id"])
+        self.assertFalse(any("/files/" in url for url, _ in self.requests))
+
+        def broken(url, payload=None):
+            if "/files/2/" in url:
+                return "application/octet-stream", b"bad"
+            return self.transport(url, payload)
+
+        with patch.object(self.client, "request", broken):
+            partial = self.cli("archive", "default", "--history", exit_code=2)
+        self.assertFalse(partial["complete"])
+        self.assertEqual([r["failed"] for r in partial["snapshots"]], [0, 1])
+        missing = json.loads(Path(partial["snapshots"][1]["comments_json"]).read_bytes())
+        self.assertEqual(missing["local_files"], {})
+        self.assertEqual(missing["file_errors"][0]["path"], "attachments/report.zip")
+
+        full = self.cli("archive", "default", "--history")
+        self.assertTrue(full["complete"])
+        for row, data in zip(full["snapshots"], (b"one", b"two"), strict=True):
+            snapshot = json.loads(Path(row["comments_json"]).read_bytes())
+            target = Path(snapshot["local_files"]["attachments/report.zip"])
+            self.assertEqual(target.name, snapshot["files"][0]["digest"] + ".bin")
+            self.assertEqual(target.read_bytes(), data)
+        self.assertEqual(sum("/files/" in url for url, _ in self.requests), 2)
+
+    def test_pdf_and_html_versions_share_no_files(self):
+        self.cli("bind", "default")
+        self.file("paper.pdf", "%PDF-1.7\n%%EOF")
+        self.cli("publish", "paper.pdf", "--id", "paper")
+        manifest = self.store.get("paper")["html"]
+        # Even literal HTML identical to the compatibility manifest is a new revision.
+        self.store.publish("paper", "paper", manifest, 1)
+        self.assertNotIn("pdf", self.store.get("paper", 2))
+        self.file("paper.html", '<a download href="attachments/data.txt">Data</a>')
+        self.file("attachments/data.txt", "example")
+        self.cli("publish", "paper.html", "--id", "paper", "--base", "2")
+        self.cli("publish", "paper.pdf", "--base", "3")
+        self.assertIn("files", self.store.get("paper", 3))
+        self.assertNotIn("files", self.store.get("paper", 4))
+        self.assertEqual(self.store.get("paper", 1)["pdf"], self.store.get("paper", 4)["pdf"])
+        self.assertEqual(self.store.get("paper")["versions"], [1, 2, 3, 4])
 
     def test_resource_validation(self):
         from reviewhub.resources import collect

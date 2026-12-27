@@ -13,7 +13,7 @@ import sys
 from . import resources
 from .client import Client, ORIGIN, TOOLS, OneThread, folder, write
 from .mcp import _validate
-from .store import Conflict, _doc, _workspace
+from .store import PDF_LIMIT, Conflict, _doc, _workspace
 
 
 def _project_path(home, root):
@@ -47,14 +47,15 @@ def _save(path, info):
 
 
 def _prepare(path, root, workspace, state, doc_id=None, title=None, base=None):
-    if path.is_symlink() or not path.is_file() or path.stat().st_size>10*1024**2:
-        raise ValueError("请指定不超过 10 MiB 的普通 HTML 文件")
+    pdf = path.suffix.lower()==".pdf"
+    if path.is_symlink() or not path.is_file() or path.stat().st_size>(PDF_LIMIT if pdf else 10*1024**2):
+        raise ValueError("请指定普通 HTML (≤10 MiB) 或 PDF (≤200 MiB) 文件")
     try:
         rel=path.resolve().relative_to(root).as_posix()
     except ValueError:
-        raise ValueError("仅能发布当前项目下的 HTML") from None
-    if path.suffix.lower() not in ('.html','.htm'):
-        raise ValueError("仅支持 .html 和 .htm 文件")
+        raise ValueError("仅能发布当前项目下的 HTML 或 PDF") from None
+    if path.suffix.lower() not in ('.html','.htm','.pdf'):
+        raise ValueError("仅支持 .html、.htm 和 .pdf 文件")
     old=state.get('documents',{}).get(workspace+'/'+rel,{})
     stem=path.parent.name if path.name=='index.html' else path.stem
     slug=re.sub('[^a-z0-9_-]+','-',stem.lower()).strip('-_')[:35] or 'doc'
@@ -63,6 +64,9 @@ def _prepare(path, root, workspace, state, doc_id=None, title=None, base=None):
     _doc(doc_id)
     if old and doc_id != old['id'] and base is None:
         raise ValueError("该文件已关联另一篇文章，请明确文档 ID 和基准版本")
+    if pdf:
+        return rel, dict(workspace=workspace, doc_id=doc_id, title=title or old.get("title") or stem,
+                         pdf=path, base_version=base if base is not None else old.get("version",0))
     source=path.read_bytes().decode('utf-8-sig')
     match=re.search(r'<title[^>]*>([^<]{1,256})</title>',source,re.I)
     inferred=match.group(1).strip()[:160] if match else stem
@@ -118,7 +122,9 @@ def project(client,args):
                 results.append({'file':rel, **{k:v for k,v in job.items() if k!='html'}})
                 continue
             try:
-                if job.get('files'):
+                if 'pdf' in job:
+                    receipt = client.publish_pdf(**job)
+                elif job.get('files'):
                     for name,key,data in resources.collect((root/rel).parent, job['html']):
                         if job['files'][name] != key:
                             raise ValueError(f'文件已变化：{name}')
@@ -192,7 +198,7 @@ def run(args,client):
             target={'workspace':args.workspace,'doc_id':d['id']}
             versions=client.call('get_document',**target)['versions'] if args.history else [d['version']]
             for v in versions:
-                snap=client.call('pull_review',version=v,audio=args.audio,**target)
+                snap=client.pull(version=v,audio=args.audio,include_files=True,**target)
                 result.append({k:snap[k] for k in ('doc_id','version','recordings','failed','comments_json')})
         return {'workspace':args.workspace,'complete':not any(d['failed'] for d in result),'snapshots':result}
     if cmd=='ask':
@@ -222,7 +228,7 @@ def main():
     bind=s.add_parser('bind',help='将当前项目关联到指定工作区')
     bind.add_argument('workspace')
     bind.add_argument('--create',metavar='NAME')
-    pub=s.add_parser('publish',help='发布项目内一份指定的 HTML')
+    pub=s.add_parser('publish',help='发布项目内一份指定的 HTML 或 PDF')
     pub.add_argument('file')
     pub.add_argument('--workspace')
     pub.add_argument('--id')
@@ -231,7 +237,7 @@ def main():
     sync=s.add_parser('sync',help='预览 reviews/*/index.html；显式 --apply 才会发布')
     sync.add_argument('--workspace')
     sync.add_argument('--apply',action='store_true')
-    archive=s.add_parser('archive',help='下载一个工作区，默认所有文档最新版及全部原声')
+    archive=s.add_parser('archive',help='下载一个工作区，默认所有文档最新版、图片、附件及全部原声')
     archive.add_argument('workspace')
     archive.add_argument('--history',action='store_true')
     archive.add_argument('--audio',choices=['none','open','all'],default='all')

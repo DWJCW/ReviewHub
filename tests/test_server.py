@@ -41,7 +41,7 @@ class TestHub(unittest.TestCase):
         else:
             h.setdefault("Origin", self.hub.origin)
             h.setdefault("Content-Type", "application/json")
-            conn.request("POST", path, body=json.dumps(payload), headers=h)
+            conn.request("POST", path, body=payload if isinstance(payload,bytes) else json.dumps(payload), headers=h)
         response = conn.getresponse()
         content = response.read()
         if response.getheader("Content-Type").startswith("application/json"):
@@ -51,6 +51,29 @@ class TestHub(unittest.TestCase):
         self.assertIn("frame-ancestors 'none'", response.getheader("Content-Security-Policy"))
         conn.close()
         return response.status, content
+
+    def test_pdf_parts_and_limits(self):
+        start = "/api/pdf/start"
+        for size in (0, -1, True, 200*1024**2+1):
+            self.assertEqual(self.request(start, {"size":size})[0], 400)
+        self.assertEqual(self.request(start, {"size":200*1024**2})[0], 200)
+        data = b"%PDF-1.7\n%%EOF"
+        token = self.request(start, {"size":len(data)})[1]["token"]
+        part = "/api/pdf/" + token + "/0"
+        headers = {"Content-Type":"application/octet-stream"}
+        job = dict(token=token, title="PDF", workspace="default", doc_id="pdf-test", base_version=0)
+        finish = "/api/pdf/finish"
+        self.assertEqual(self.request(part, bytes(len(data)), **headers)[0], 400)
+        self.assertEqual(self.request(finish, job)[0], 400)
+        self.assertEqual(self.request(part, data, **headers)[0], 200)
+        self.assertEqual(self.request(finish, job)[0], 200)
+        self.assertEqual(self.request(part, data, **headers)[0], 404)
+        self.assertEqual(self.request("/api/docs/pdf-test/pdf/1/0"), (200, data))
+        self.assertEqual(self.request("/api/docs/pdf-test/pdf/2/0")[0], 404)
+        self.assertEqual(self.request("/api/docs/pdf-test/pdf/1/0", Cookie="")[0], 401)
+        next_token = self.request(start, {"size":len(data)})[1]["token"]
+        self.request("/api/pdf/"+next_token+"/0", data, **headers)
+        self.assertEqual(self.request(finish, dict(job,token=next_token,title="v2"))[0], 409)
 
     def cli(self, *args, expect=0):
         run = subprocess.run([sys.executable, "-m", "reviewhub", "--data", str(self.data),
@@ -107,6 +130,11 @@ class TestHub(unittest.TestCase):
         self.assertEqual(reply["author"],"user")
         self.assertEqual(self.request(root+"status",dict(ref,status="resolved"))[1]["status"],"resolved")
         self.assertEqual(self.request("/api/docs/hello?version=1")[1]["comments"][0]["status"],"resolved")
+        self.assertEqual(self.request(root+"tag",dict(ref,tag="unknown"))[0],400)
+        for tag in ("discuss", "edit", "question"):
+            self.assertEqual(self.request(root+"tag",dict(ref,tag=tag)),(200,{"tag":tag}))
+            saved = self.request("/api/docs/hello?version=1")[1]["comments"][0]
+            self.assertEqual((saved["tag"],saved["status"],saved["replies"]), (tag,"resolved",[reply]))
         target = self.data/"snapshot.db"
         self.cli("backup",target)
         self.cli("backup",target,expect=1)

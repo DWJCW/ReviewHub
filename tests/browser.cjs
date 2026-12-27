@@ -272,6 +272,12 @@ async function test() {
     await page.locator('#sound audio').waitFor();
     await page.click('#submit');
     await page.locator('#threads article').waitFor();
+    const category = page.locator('#threads .badge select');
+    const original = await category.inputValue();
+    for (const value of [original === 'edit' ? 'discuss' : 'edit', original]) {
+      await category.selectOption(value);
+      await page.locator('#threads .badge[data-tag="'+value+'"]').waitFor();
+    }
     assert.equal(await page.locator('.aiAnswer').count(),0);
     await page.frames()[1].waitForFunction(()=>CSS.highlights.get('saved')?.size===1);
     await para.evaluate(()=>document.addEventListener('click', e=>{
@@ -355,6 +361,29 @@ async function test() {
     await page.locator('#toast').waitFor({state:'hidden'});
     await snap('plan');
     await workspaceTest(page,snap);
+    await page.click('#workspaceList .workspaceItem[data-id="default"]');
+    const sample = await browser.newPage();
+    await sample.setContent('<p>Repeat</p><p style="break-before:page">Repeat</p>');
+    const buffer = await sample.pdf();
+    await sample.close();
+    const chooser = page.waitForEvent('filechooser');
+    await page.click('#uploadPdf');
+    await (await chooser).setFiles({name:'论文.pdf',mimeType:'application/pdf',buffer});
+    await page.locator('.textLayer span').first().waitFor();
+    await page.click('#pdfView button[aria-label="下一页"]');
+    await page.waitForFunction(()=>document.querySelector('#pdfView input').value==='2' &&
+      document.querySelector('.textLayer span'));
+    await page.evaluate(()=>getSelection().selectAllChildren(document.querySelector('.textLayer span')));
+    await page.locator('#quote').waitFor();
+    await page.fill('#body','Review page two');
+    await page.click('#submit');
+    await page.locator('#threads .quote').waitFor();
+    await page.reload();
+    await page.locator('.textLayer span').first().waitFor();
+    await page.click('#threads .quote');
+    await page.waitForFunction(()=>CSS.highlights.get('pdfFocus')?.size===1);
+    assert.equal(await page.inputValue('#pdfView input'),'2');
+    await page.click('#home');
     await page.click('#logout');
     await page.locator('#login').waitFor();
     assert.deepEqual(errors,[]);

@@ -1,6 +1,6 @@
 """Client-side review snapshots. The agent talks only to its private ReviewHub."""
 from contextlib import closing
-from hashlib import sha256
+from hashlib import file_digest, sha256
 from http.client import HTTPSConnection, HTTPException
 from pathlib import Path
 import base64
@@ -9,10 +9,11 @@ import os
 import re
 import tempfile
 
+from . import resources
 from .agent_mcp import _tools
 from .mcp import _validate
 from .native import _to_wav
-from .store import Conflict, _audio, _doc, _workspace, _version
+from .store import PDF_LIMIT, PDF_CHUNK, Conflict, _audio, _doc, _workspace, _version
 
 HOST = '@REVIEWHUB_HOST@'
 ORIGIN = 'https://' + HOST
@@ -48,10 +49,15 @@ def _request(path, payload=None):
         raise ValueError('请从私网 ReviewHub 的 /install 获取专属客户端')
     headers = {'Accept': 'application/json', 'Origin':ORIGIN, 'X-ReviewHub-Agent':'1'}
     body = None
-    if payload is not None:
+    if isinstance(payload, bytes):
+        headers['Content-Type'] = 'application/octet-stream'
+        body = payload
+    elif payload is not None:
         headers['Content-Type'] = 'application/json'
         body = json.dumps(payload,ensure_ascii=False,allow_nan=False).encode()
     limit = MAX if payload is None else 64*1024**2
+    if payload is None and path.startswith('/api/docs/') and '/files/' in path:
+        limit = resources.MAX_FILE
     try:
         # Direct TLS only: do not follow redirects or inherit HTTP proxy credentials.
         with closing(HTTPSConnection(HOST,timeout=35)) as conn:
@@ -147,6 +153,52 @@ class Client:
             write(out,raw)
         return {'path':str(out),'mime':mime,'size':size,'sha256':digest,'cached':cached}
 
+    def publish_pdf(self, pdf, **job):
+        with pdf.open("rb") as source:
+            size = os.fstat(source.fileno()).st_size
+            if not 0 < size <= PDF_LIMIT or source.read(5) != b"%PDF-":
+                raise ValueError("需要不超过 200 MiB 的 PDF")
+            source.seek(max(0, size-1024))
+            if b"%%EOF" not in source.read(1024):
+                raise ValueError("PDF 文件不完整")
+            source.seek(0)
+            upload = self.request("/api/pdf/start", {"size": size})
+            token = upload["token"]
+            if not re.fullmatch("[0-9a-f]{32}", token) or upload["chunk"] != PDF_CHUNK:
+                raise ValueError("Invalid upload")
+            for part, offset in enumerate(range(0, size, PDF_CHUNK)):
+                data = source.read(min(size-offset, PDF_CHUNK))
+                self.request(f"/api/pdf/{token}/{part}", data)
+        result = self.request("/api/pdf/finish", dict(job, token=token))
+        return dict(result, url=ORIGIN + "/?doc=" + job["doc_id"])
+
+    def _download_pdf(self, parent, doc):
+        target = parent / "source.pdf"
+        size, digest = doc["pdf"]["size"], doc["pdf"]["sha256"]
+        if type(size) is not int or not 0 < size <= PDF_LIMIT or doc["pdf"]["chunk"] != PDF_CHUNK:
+            raise ValueError("Invalid PDF metadata")
+        if (not target.is_symlink() and target.is_file() and target.stat().st_uid == os.getuid()
+                and not target.stat().st_mode & 0o077 and target.stat().st_size == size):
+            with target.open("rb") as src:
+                if file_digest(src, "sha256").hexdigest() == digest:
+                    return target
+        fd, tmp = tempfile.mkstemp(dir=parent)
+        try:
+            h = sha256()
+            with os.fdopen(fd, "wb") as out:
+                for part, offset in enumerate(range(0, size, PDF_CHUNK)):
+                    mime, data = self.request(f"/api/docs/{doc['id']}/pdf/{doc['version']}/{part}")
+                    if mime != "application/octet-stream" or len(data) != min(PDF_CHUNK, size-offset):
+                        raise ValueError("PDF 分块不完整")
+                    h.update(data)
+                    out.write(data)
+            if h.hexdigest() != digest:
+                raise ValueError("PDF 摘要有误")
+            os.replace(tmp, target)
+            return target
+        finally:
+            Path(tmp).unlink(missing_ok=True)
+
     def snapshot(self, workspace, doc_id, version=None):
         args = dict(workspace=workspace,doc_id=doc_id)
         if version is not None:
@@ -160,12 +212,29 @@ class Client:
             raise ValueError("快照归属、版本或摘要有误")
         return doc
 
-    def _pull(self, workspace, doc_id, version=None, audio='open'):
+    def _archive_file(self, parent, doc, item):
+        digest, size = item['digest'], item['size']
+        if (not isinstance(digest, str) or not re.fullmatch('[a-f0-9]{64}', digest)
+                or type(size) is not int or not 0 < size <= resources.MAX_FILE):
+            raise ValueError("Invalid resource metadata")
+        # Remote names are metadata only. Never unpack or execute a download.
+        target = folder(parent/'files') / (digest + '.bin')
+        if not _valid_cached(target, size, digest):
+            mime, raw = self.request(f"/api/docs/{doc['id']}/files/{doc['version']}/{digest}")
+            if (mime != 'application/octet-stream' or len(raw) != size
+                    or sha256(raw).hexdigest() != digest):
+                raise ValueError("Resource verification failed")
+            write(target, raw)
+        return str(target)
+
+    def pull(self, workspace, doc_id, version=None, audio='open', *, include_files=False):
         doc = self.snapshot(workspace,doc_id,version)
         parent = self._dir(workspace,doc_id,doc['version'])
         source = parent/'source.html.txt'
         html = doc.pop("html").encode()
-        if not _valid_cached(source,len(html),doc['sha256']):
+        if "pdf" in doc:
+            source = self._download_pdf(parent, doc)
+        elif not _valid_cached(source,len(html),doc['sha256']):
             write(source,html)
         clips, paths, errors = [], {}, []
         for c in doc['comments']:
@@ -176,6 +245,15 @@ class Client:
                     paths[c['id']] = clip['path']
                 except (OSError,KeyError,ValueError) as exc:
                     errors.append({'comment_id':c['id'],'error':str(exc)[:180]})
+        file_errors = []
+        if include_files and doc.get('files'):
+            doc['local_files'] = {}
+            for item in doc['files']:
+                try:
+                    doc['local_files'][item['path']] = self._archive_file(parent, doc, item)
+                except (OSError, KeyError, ValueError) as exc:
+                    file_errors.append({'path': item.get('path'), 'error': str(exc)[:180]})
+            doc['file_errors'] = file_errors
         doc['local_audio'] = paths
         metadata = json.dumps(doc,ensure_ascii=False,indent=2)
         snapshot = folder(parent/('review-'+sha256(metadata.encode()).hexdigest()[:20]))
@@ -185,7 +263,8 @@ class Client:
                     latest_version=doc['versions'][-1],source=str(source),
                     comments_json=str(snapshot/'comments.json'),comments_md=str(snapshot/'comments.md'),
                     threads=len(doc['comments']),recordings=len(clips),cached=sum(c['cached'] for c in clips),
-                    audio=clips[:20],audio_errors=errors[:20],failed=len(errors),complete=not errors,
+                    audio=clips[:20],audio_errors=errors[:20],file_errors=file_errors[:20],
+                    failed=len(errors)+len(file_errors),complete=not errors and not file_errors,
                     url=ORIGIN+'/?doc='+doc_id)
 
     def call(self, tool, **kwargs):
@@ -193,7 +272,7 @@ class Client:
             raise ValueError("Unknown tool")
         _validate(TOOLS[tool]['inputSchema'],kwargs)
         if tool=='pull_review':
-            return self._pull(**kwargs)
+            return self.pull(**kwargs)
         if tool!='fetch_audio':
             return self.request('/api/agent/'+tool,kwargs)
         native=kwargs.pop('native',False)

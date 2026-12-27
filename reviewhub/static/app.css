@@ -78,6 +78,9 @@ article.selected{border-color:#a5b4ed;box-shadow:0 0 0 2px #e6ebfc}
 .meta,small,time{color:var(--muted);font-size:12px}
 .meta{gap:10px;flex-wrap:wrap}
 .meta time{margin-left:auto;font-variant-numeric:tabular-nums}
+.badge{position:relative}
+.badge select{position:absolute;inset:0;width:100%;height:100%;opacity:0;padding:0}
+.badge:focus-within,.badge:hover{outline:2px solid currentColor;outline-offset:2px}
 .badge,.tags button{padding:4px 9px;border-radius:6px;gap:5px}
 [data-tag=question]{--fg:#3854c4;--bg:#edf1ff}
 [data-tag=discuss]{--fg:#08766f;--bg:#e1f6f1}
@@ -445,3 +448,18 @@ html[lang=de] #moveTarget{font-size:14px}
   body.reading:has(.private.remote) #home{font-size:0;gap:0}
   body.reading:has(.private.remote) #home svg{display:block}
 }
+
+#pdfView{height:100%;display:flex;flex-direction:column;background:#e8ecf3}
+#pdfView nav{display:flex;gap:6px;align-items:center;justify-content:center;background:white;padding:6px;flex-wrap:wrap}
+#pdfView button,#uploadPdf{border:1px solid #ccd4e1;border-radius:7px;padding:5px 9px;background:white;color:#304ea9}
+#pdfView input{width:60px;text-align:center;padding:5px}
+.pdfScroll{overflow:auto;flex:1;min-height:0;padding:8px}
+.pdfPage{position:relative;margin:auto;background:white;box-shadow:0 2px 6px #0002}
+.pdfPage canvas{display:block;width:100%;height:100%}
+.textLayer{position:absolute;inset:0;overflow:clip;line-height:1;letter-spacing:normal;word-spacing:normal;text-align:initial;-webkit-text-size-adjust:none;forced-color-adjust:none;transform-origin:0 0;--min-font-size:1;--text-scale-factor:calc(var(--total-scale-factor) * var(--min-font-size));--min-font-size-inv:calc(1 / var(--min-font-size))}
+.textLayer :is(span,br){color:transparent;position:absolute;white-space:pre;cursor:text;transform-origin:0 0;user-select:text;-webkit-user-select:text}
+.textLayer span:not(.markedContent){font-size:calc(var(--text-scale-factor) * var(--font-height,0));transform:rotate(var(--rotate,0deg)) scaleX(var(--scale-x,1)) scale(var(--min-font-size-inv))}
+.textLayer .markedContent{display:contents}
+.textLayer ::selection{background:#448aff55}
+::highlight(pdfSaved){background:#ffc74066}
+::highlight(pdfFocus){background:#fb883b99}

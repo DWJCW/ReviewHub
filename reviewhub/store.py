@@ -17,7 +17,18 @@ class Conflict(Exception):
     """The requested write or workspace binding conflicts with current state."""
 
 
+PDF_CHUNK = 1024**2
+PDF_LIMIT = 200 * PDF_CHUNK
+
 _SCHEMA = """
+CREATE TABLE IF NOT EXISTS pdf_files (
+    token TEXT PRIMARY KEY, size INTEGER NOT NULL, started INTEGER NOT NULL,
+    doc_id TEXT, version INTEGER, digest TEXT, UNIQUE(doc_id,version)
+);
+CREATE TABLE IF NOT EXISTS pdf_parts (
+    token TEXT NOT NULL REFERENCES pdf_files(token) ON DELETE CASCADE,
+    part INTEGER NOT NULL, content BLOB NOT NULL, PRIMARY KEY(token,part)
+);
 CREATE TABLE IF NOT EXISTS revisions (
     doc_id TEXT NOT NULL,
     version INTEGER NOT NULL CHECK (version > 0),
@@ -332,6 +343,61 @@ class Store:
                 _event(db, doc_id, version, "move", workspace, _now())
             return {"id": doc_id, "workspace": workspace}
 
+    def start_pdf(self, size):
+        if type(size) is not int or not 0 < size <= PDF_LIMIT:
+            raise ValueError("PDF exceeds 200 MiB")
+        token = uuid4().hex
+        with self._db(write=True) as db:
+            now = int(time.time())
+            db.execute("DELETE FROM pdf_files WHERE doc_id IS NULL AND started < ?", (now-86400,))
+            db.execute("INSERT INTO pdf_files(token,size,started) VALUES (?,?,?)", (token,size,now))
+        return {"token": token, "chunk": PDF_CHUNK}
+
+    def put_pdf(self, token, part, content):
+        with self._db(write=True) as db:
+            row = db.execute("SELECT size FROM pdf_files WHERE token=? AND doc_id IS NULL", (token,)).fetchone()
+            if not row:
+                raise KeyError
+            if part < 0 or not content or len(content) != min(PDF_CHUNK, row[0]-part*PDF_CHUNK):
+                raise ValueError
+            if part == 0 and not content.startswith(b"%PDF-"):
+                raise ValueError
+            db.execute("INSERT OR REPLACE INTO pdf_parts VALUES (?,?,?)", (token,part,content))
+
+    def pdf_part(self, doc_id, version, part):
+        with self._db() as db:
+            row = db.execute("""SELECT content FROM pdf_files JOIN pdf_parts USING(token)
+                                WHERE doc_id=? AND version=? AND part=?""", (doc_id,version,part)).fetchone()
+            if not row:
+                raise KeyError
+            return row[0]
+
+    def finish_pdf(self, token, title, workspace, doc_id, base_version):
+        if not isinstance(token,str) or not re.fullmatch("[a-f0-9]{32}",token):
+            raise ValueError
+        _workspace(workspace)
+        with self._db(write=True) as db:
+            row = db.execute("SELECT size FROM pdf_files WHERE token=? AND doc_id IS NULL", (token,)).fetchone()
+            if not row:
+                raise KeyError
+            digest, total, tail = sha256(), 0, b""
+            for (data,) in db.execute("SELECT content FROM pdf_parts WHERE token=? ORDER BY part", (token,)):
+                digest.update(data)
+                total += len(data)
+                tail = (tail + data)[-1024:]
+            if total != row[0] or b"%%EOF" not in tail:
+                raise ValueError
+            # Older HTML-only clients can still pull comments and verify the manifest.
+            html = f"<p>PDF · {total} bytes · SHA-256 {digest.hexdigest()}</p>"
+            result = self._publish(db, doc_id, title, html, base_version, workspace, pdf=True)
+            if result["version"] == base_version + 1 and not db.execute(
+                    "SELECT 1 FROM pdf_files WHERE doc_id=? AND version=?", (doc_id,result["version"])).fetchone():
+                db.execute("UPDATE pdf_files SET doc_id=?,version=?,digest=? WHERE token=?",
+                           (doc_id,result["version"],digest.hexdigest(),token))
+            else:
+                db.execute("DELETE FROM pdf_files WHERE token=?", (token,))
+            return result
+
     def stage(self, digest, data=None):
         if not isinstance(digest, str) or not re.fullmatch('[a-f0-9]{64}', digest):
             raise ValueError('Invalid digest')
@@ -354,54 +420,60 @@ class Store:
             return row[0]
 
     def publish(self, doc_id, title, html, base_version, *, workspace=None, files=None):
-        _doc(doc_id)
-        _version(base_version, 0)
-        title = _text(title, "title", 160).strip()
-        data = _text(html, "HTML", 10 * 1024**2).encode()
-        if len(data) > 10 * 1024**2:
+        if len(_text(html, "HTML", 10 * 1024**2).encode()) > 10 * 1024**2:
             raise ValueError("HTML exceeds 10 MiB")
-        digest = sha256(data).hexdigest()
         if files is None:
             files = {}
         if not isinstance(files, dict) or set(files) != set(resources.references(html)):
             raise ValueError('Missing or unexpected resources')
         with self._db(write=True) as db:
-            total = 0
-            for path, key in files.items():
-                if not isinstance(key, str) or not re.fullmatch('[a-f0-9]{64}', key):
-                    raise ValueError('Invalid resource digest')
-                blob = db.execute("SELECT length(content), substr(content,1,16) FROM resource_blobs WHERE digest=?",
-                                  (key,)).fetchone()
-                if not blob or total + blob[0] > resources.MAX_TOTAL:
-                    raise ValueError('Missing or oversized resource')
-                total += blob[0]
-                if path.startswith('assets/'):
-                    resources.image_type(blob[1])
-            old = db.execute("""SELECT doc_id AS id,title,version,sha256,created_at FROM revisions
-                                WHERE doc_id=? ORDER BY version DESC LIMIT 1""", (doc_id,)).fetchone()
-            latest = old["version"] if old else 0
-            if old:
-                workspace = _binding(db, doc_id, workspace)
-            else:
-                workspace = "default" if workspace is None else workspace
-                _require_workspace(db, workspace)
-            if (old and base_version in (latest, latest - 1)
-                    and title == old["title"] and digest == old["sha256"]
-                    and files == dict(db.execute("SELECT path,digest FROM revision_files WHERE doc_id=? AND version=?",
-                                                 (doc_id,latest)))):
-                return dict(old, workspace=workspace)
-            if base_version != latest:
-                raise Conflict(f"expected base version {latest}")
-            version, now = latest + 1, _now()
-            if not old:
-                db.execute("INSERT INTO document_workspaces(doc_id,workspace) VALUES (?,?)", (doc_id, workspace))
-            db.execute("INSERT INTO revisions (doc_id,version,title,html,sha256,created_at) VALUES (?,?,?,?,?,?)",
-                       (doc_id, version, title, html, digest, now))
-            db.executemany("INSERT INTO revision_files VALUES(?,?,?,?)",
-                           ((doc_id,version,path,key) for path,key in files.items()))
-            _event(db, doc_id, version, "publish", None, now)
-            return dict(id=doc_id, title=title, version=version, sha256=digest, created_at=now,
-                        workspace=workspace)
+            return self._publish(db, doc_id, title, html, base_version, workspace, files=files)
+
+    def _publish(self, db, doc_id, title, html, base_version, workspace, *, pdf=False, files=None):
+        _doc(doc_id)
+        _version(base_version, 0)
+        title = _text(title, "title", 160).strip()
+        digest = sha256(html.encode()).hexdigest()
+        if files is None:
+            files = {}
+        total = 0
+        for path, key in files.items():
+            if not isinstance(key, str) or not re.fullmatch('[a-f0-9]{64}', key):
+                raise ValueError('Invalid resource digest')
+            blob = db.execute("SELECT length(content), substr(content,1,16) FROM resource_blobs WHERE digest=?",
+                              (key,)).fetchone()
+            if not blob or total + blob[0] > resources.MAX_TOTAL:
+                raise ValueError('Missing or oversized resource')
+            total += blob[0]
+            if path.startswith('assets/'):
+                resources.image_type(blob[1])
+        old = db.execute("""SELECT doc_id AS id,title,version,sha256,created_at FROM revisions
+                            WHERE doc_id=? ORDER BY version DESC LIMIT 1""", (doc_id,)).fetchone()
+        latest = old["version"] if old else 0
+        if old:
+            workspace = _binding(db, doc_id, workspace)
+        else:
+            workspace = "default" if workspace is None else workspace
+            _require_workspace(db, workspace)
+        if (old and base_version in (latest, latest - 1)
+                and title == old["title"] and digest == old["sha256"]
+                and files == dict(db.execute("SELECT path,digest FROM revision_files WHERE doc_id=? AND version=?",
+                                             (doc_id, latest)))
+                and pdf == bool(db.execute("SELECT 1 FROM pdf_files WHERE doc_id=? AND version=?",
+                                           (doc_id, latest)).fetchone())):
+            return dict(old, workspace=workspace)
+        if base_version != latest:
+            raise Conflict(f"expected base version {latest}")
+        version, now = latest + 1, _now()
+        if not old:
+            db.execute("INSERT INTO document_workspaces(doc_id,workspace) VALUES (?,?)", (doc_id, workspace))
+        db.execute("INSERT INTO revisions (doc_id,version,title,html,sha256,created_at) VALUES (?,?,?,?,?,?)",
+                   (doc_id, version, title, html, digest, now))
+        db.executemany("INSERT INTO revision_files VALUES(?,?,?,?)",
+                       ((doc_id,version,path,key) for path,key in files.items()))
+        _event(db, doc_id, version, "publish", None, now)
+        return dict(id=doc_id, title=title, version=version, sha256=digest, created_at=now,
+                    workspace=workspace)
 
     def list_docs(self, workspace=None):
         with self._db() as db:
@@ -433,6 +505,9 @@ class Store:
             row = db.execute("""SELECT doc_id AS id,title,version,html,sha256,created_at
                                 FROM revisions WHERE doc_id=? AND version=?""", (doc_id, version)).fetchone()
             result = dict(row, workspace=workspace, versions=versions, comments=_comments(db, doc_id, version))
+            pdf = db.execute("SELECT size,digest FROM pdf_files WHERE doc_id=? AND version=?", (doc_id,version)).fetchone()
+            if pdf:
+                result["pdf"] = dict(size=pdf[0], sha256=pdf[1], chunk=PDF_CHUNK)
             files = [dict(item) for item in db.execute("""SELECT path,digest,length(content) AS size
                 FROM revision_files JOIN resource_blobs USING(digest)
                 WHERE doc_id=? AND version=? ORDER BY path""", (doc_id,version))]
@@ -559,6 +634,18 @@ class Store:
                        (rid, comment_id, author, body, now))
             _event(db, doc_id, version, "reply", rid, now, receipt)
             return dict(id=rid, author=author, body=body, created_at=now)
+
+    def set_tag(self, doc_id, version, comment_id, tag):
+        _doc(doc_id)
+        _version(version)
+        if tag not in ("question", "edit", "discuss"):
+            raise ValueError("invalid tag")
+        with self._db(write=True) as db:
+            _require_comment(db, doc_id, version, comment_id)
+            if db.execute("UPDATE comments SET tag=? WHERE id=? AND tag<>?",
+                          (tag, comment_id, tag)).rowcount:
+                _event(db, doc_id, version, "tag", comment_id, _now())
+            return {"tag": tag}
 
     def status(self, doc_id, version, comment_id, status):
         _doc(doc_id)

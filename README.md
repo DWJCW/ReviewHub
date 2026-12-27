@@ -2,7 +2,7 @@
 
 **Publish a draft from your laptop. Leave a voice note on your phone. Let your agent reply beside the sentence you meant.**
 
-ReviewHub is a self-hosted HTML reader for people who write with AI agents. One private library keeps each draft, the passages you highlighted and the conversations that followed.
+ReviewHub is a self-hosted HTML and PDF reader for people who write with AI agents. One private library keeps each draft, the passages you highlighted and the conversations that followed.
 
 [Try it locally](#try-it-locally) | [Connect your devices](#connect-your-devices-with-tailscale) | [Agent setup](#3-give-an-agent-access) | [Chinese guide](README.zh-CN.md) | [MIT license](LICENSE)
 
@@ -96,7 +96,7 @@ printf '%s\n' '<h1>Field notes</h1><p>We counted six swifts at dawn.</p>' |
   python3 -m reviewhub publish field-notes - --title "Field notes" --base 1
 ```
 
-The base version protects newer work from stale edits. Upload a self-contained UTF-8 HTML file up to 10 MiB. ReviewHub stores the source and shows a restricted reading copy with headings, lists, tables, collapsible sections and embedded PNG, JPEG or WebP images. Author scripts, custom styles and external resources are excluded from the reader. [PDF annotations are planned](https://github.com/DWJCW/ReviewHub/issues/1).
+The base version protects newer work from stale edits. Upload a self-contained UTF-8 HTML file up to 10 MiB. ReviewHub stores the source and shows a restricted reading copy with headings, lists, tables, collapsible sections and embedded PNG, JPEG or WebP images. Author scripts, custom styles and external resources are excluded from the reader.
 
 Prefer separate PNG, JPEG and WebP images in `assets/` alongside the HTML. Put downloads in `attachments/`. Only explicitly referenced files are collected. Use plain filenames without traversal or symlinks. Each file may be up to 16 MiB, with 200 files and 100 MiB total per revision.
 
@@ -106,6 +106,8 @@ Prefer separate PNG, JPEG and WebP images in `assets/` alongside the HTML. Put d
 ```
 
 Preview with `rh sync` or use `rh publish reviews/report/index.html`. The client skips known SHA-256 digests. Changing a file creates a new revision. Treat downloads as untrusted. The private install page offers an official standalone Skill ZIP. Run `rh update` to refresh the client and Skill, or rerun the installation command on older clients.
+
+Select a workspace and use **Upload PDF** to upload an unencrypted PDF up to **200 MiB**, or run `rh publish paper.pdf --id paper` in a bound project with the updated private client. Pages load on demand in 1 MiB chunks. Select text to comment and click a quote to return to its page. Image-only scans need a text layer for selection. Upload a revision with **Upload revision** to preserve earlier discussions. PDF.js 6.5.438 is served locally (see [license](reviewhub/static/pdfjs/LICENSE)).
 
 ## Work through feedback
 
@@ -133,7 +135,7 @@ Share only material you are authorized to send. Provider charges may apply.
 
 ## Backups and development
 
-- Use `rh archive research --history` for a local project copy including original recordings.
+- Use `rh archive research --history` for a local project copy including original recordings, images and downloads. The archive saves verified resources by digest. Each revision’s `comments.json` maps original names to cache paths in `local_files`.
 - On the host, run `python3 -m reviewhub backup "$HOME/reviewhub-backup.sqlite3"` with a new destination for a full database backup. Browser JSON export contains one revision's comments and attachment metadata. Protect your database, backups and client cache.
 - Run `python3 -m unittest discover -v` to test the project. See [Contributing](CONTRIBUTING.md) for browser tests and the pull request workflow.
 

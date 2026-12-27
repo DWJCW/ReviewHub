@@ -84,6 +84,8 @@ def run(store, tool, args, origin):
     result["workspace"] = ws
     result["url"] = origin + "/?doc=" + doc_id
     if tool == "get_document":
+        if "pdf" in doc:
+            result["pdf"] = doc["pdf"]
         result["versions"] = doc["versions"]
         result["audio_count"] = sum(c["audio"] is not None for c in doc["comments"])
     return result

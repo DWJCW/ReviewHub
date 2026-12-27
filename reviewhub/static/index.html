@@ -139,6 +139,8 @@
 <button id="resume" hidden><svg><use href="#book"/></svg>上次打开<span id="lastTitle"></span><span id="lastVersion"></span><svg><use href="#nextIcon"/></svg></button>
 <div class="libraryTools">
   <label class="findDoc"><svg><use href="#searchIcon"/></svg><input type="search" id="search" placeholder="搜索标题或文档 ID" aria-label="搜索标题或文档 ID" autocomplete="off"></label>
+  <button id="uploadPdf" hidden>上传 PDF</button>
+  <input id="pdfFile" type="file" accept=".pdf,application/pdf" hidden>
   <button id="pendingFilter" aria-pressed="false"><svg><use href="#note"/></svg>有待处理批注</button>
   <span id="sortLabel">按最近更新排序</span>
 </div>
@@ -161,7 +163,7 @@
   </form>
 </dialog>
 <main hidden>
-<section id="reader" aria-label="文章"><iframe title="文章内容" sandbox="allow-scripts" referrerpolicy="no-referrer" allow="microphone 'none'; camera 'none'; geolocation 'none'"></iframe></section>
+<section id="reader" aria-label="文章"><div id="pdfView" hidden></div><iframe title="文章内容" sandbox="allow-scripts" referrerpolicy="no-referrer" allow="microphone 'none'; camera 'none'; geolocation 'none'"></iframe></section>
 <aside aria-label="批注">
 <div class="heading">
 <button id="toggle" aria-expanded="false"><svg><use href="#note"/></svg>批注 <span id="count"></span></button>
