@@ -300,12 +300,18 @@ async function test() {
     await page.click('#panelBtn');
     assert(!await page.locator('aside').isVisible());
     await page.click('#panelBtn');
-    const selectHTML = () => para.evaluate(el => {
-      const r = document.createRange(); r.setStart(el.firstChild,0); r.setEnd(el.firstChild,18);
-      getSelection().removeAllRanges(); getSelection().addRange(r);
-    });
+    const selectHTML = async () => {
+      // Drag in the article frame so the browser transfers focus from the
+      // composer and emits real selection changes, including on re-selection.
+      await para.scrollIntoViewIfNeeded();
+      const {x,y,width}=await para.boundingBox();
+      await page.mouse.move(x+1,y+14);
+      await page.mouse.down();
+      await page.mouse.move(x+Math.min(width-8,235),y+14,{steps:6});
+      await page.mouse.up();
+      await page.locator('#selectionTools').waitFor();
+    };
     await selectHTML();
-    await page.locator('#selectionTools').waitFor();
     assert.deepEqual(await page.locator('#selectionTools button').allTextContents(),['提问','讨论','修改建议','删除']);
     await snap('selection');
     await page.click('[data-action=discuss]');
@@ -335,7 +341,6 @@ async function test() {
     assert.equal(await page.locator('article').count(),0);
     await page.setViewportSize({width:360,height:760});
     await selectHTML();
-    await page.locator('#selectionTools').waitFor();
     assert(await page.locator('#selectionTools').evaluate(el=>el.getBoundingClientRect().right<=innerWidth));
     await snap('mobile-selection');
     await page.click('[data-action=question]');
@@ -529,9 +534,10 @@ async function test() {
     console.error(errors, page && await page.locator('body').innerText().catch(()=>''));
     throw e;
   } finally {
-    if(browser) await browser.close();
     server.kill();
     fs.rmSync(dir,{recursive:true,force:true});
+    await page?.close();
+    await browser?.close();
   }
 }
 test().catch(e=>{console.error(e);process.exitCode=1;});
