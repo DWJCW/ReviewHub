@@ -87,3 +87,7 @@ Use `python3 -m reviewhub --data DIR` before the subcommand to select a differen
 Run `python3 -m unittest discover -v` from the repository root. The optional browser test in `tests/browser.cjs` uses Playwright Core, Chromium, a temporary library, and a simulated microphone.
 
 [Contributing](CONTRIBUTING.md) · [Security model](SECURITY.md) · [Design references](docs/references.md)
+
+### Optional answers in the reader
+
+On a [configured private host](deploy/README.md#optional-question-answers), choose **AI 回答** on an open question. The host runs Codex to answer with the highlighted passage, nearby text, recent replies and any voice note. The answer appears in that thread. Document edits still require a separate publication. Model processing is external and off by default.

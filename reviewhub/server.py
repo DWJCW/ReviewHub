@@ -166,10 +166,13 @@ class Handler(BaseHTTPRequestHandler):
         elif not self._local_access(origin, post, h):
             return
         store = self.server.store
+        answers = getattr(self.server, "answers", None) if remote else None
         if not post:
+            if answers and (job := re.fullmatch(r"/api/answers/([a-f0-9]{32})", self.path)):
+                return self._send(200, answers.get(job[1]))
             if self.path == "/api/docs":
                 return self._send(200, {"documents": store.list_docs(), "remote": remote,
-                                        "workspaces": store.list_workspaces()})
+                                        "workspaces": store.list_workspaces(), "answers": bool(answers)})
             if m := re.fullmatch(DOC + r"(?:\?version=([1-9][0-9]{0,8}))?", self.path):
                 doc = store.get(m[1], int(m[2]) if m[2] else None)
                 doc["frame"] = frame(doc.pop("html"))
@@ -178,7 +181,7 @@ class Handler(BaseHTTPRequestHandler):
                 mime, content = store.audio(m[1])
                 return self._send(200, content, mime)
             return self._error(404, "未找到")
-        m = re.fullmatch(DOC + r"/(comments|replies|status|move)", self.path)
+        m = re.fullmatch(DOC + r"/(comments|replies|status|move|answer)", self.path)
         agent = remote and re.fullmatch(r"/api/agent/([a-z_]{1,48})", self.path)
         if not m and not agent and self.path not in ("/api/workspaces/create","/api/workspaces/rename"):
             return self._error(404, "未找到")
@@ -203,6 +206,15 @@ class Handler(BaseHTTPRequestHandler):
             if set(data) != {"workspace", "name"}:
                 raise ValueError
             return self._send(200, store.rename_workspace(**data))
+        if m[2] == "answer":
+            if not answers:
+                return self._error(404, "未启用回答服务")
+            if set(data) != {"workspace", "comment_id", "version", "request_id"}:
+                raise ValueError
+            try:
+                return self._send(200, answers.submit(m[1], **data))
+            except Conflict:
+                return self._error(409, "请检查提问是否仍开放、已有回答或队列已满。")
         if m[2] == "move":
             if set(data) != {"workspace", "from_workspace"}:
                 raise ValueError

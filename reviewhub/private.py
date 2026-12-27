@@ -20,7 +20,7 @@ TS = [str(ROOT/".tailscale/tailscale"), "--socket=" + str(SOCKET)]
 
 def identity(status):
     if status.get("BackendState") != "Running":
-        raise ValueError("请在 审阅服务器 完成 Tailscale 登录")
+        raise ValueError("请在审阅服务器完成 Tailscale 登录")
     me = status.get("Self") or {}
     hostname = me.get("DNSName", "").rstrip(".").lower()
     login = (status.get("User") or {}).get(str(me.get("UserID")), {}).get("LoginName")
@@ -32,7 +32,7 @@ def identity(status):
 def status():
     result = subprocess.run(TS + ["status", "--json"], capture_output=True, timeout=10)
     if result.returncode:
-        raise ValueError("请检查 审阅服务器 上的 reviewhub-net 服务")
+        raise ValueError("请检查审阅服务器上的 reviewhub-net 服务")
     return json.loads(result.stdout)
 
 
@@ -112,6 +112,8 @@ def _start_route(stack, port, target, hostname):
 
 def run_private(store):
     import uvicorn
+    from .question import generate
+    from .answers import Answers
     proc = daemon_process()
     with socket.socket() as sock, socket.socket() as redirect, ExitStack() as stack:
         for listener in (sock, redirect):
@@ -119,6 +121,8 @@ def run_private(store):
             listener.listen(32)
         app = Gateway(store, *identity(status()), redirect_port=redirect.getsockname()[1],
                       verify_peer=lambda client, server: owns_connection(proc, client, server))
+        if os.environ.get("REVIEWHUB_ANSWERS") == "1":
+            app.answers = Answers(store, lambda doc, item: generate(store, doc, item))
         config = uvicorn.Config(app, proxy_headers=False, access_log=False, server_header=False,
                                 ws="none", http="h11", lifespan="off", log_level="warning",
                                 limit_concurrency=24, timeout_keep_alive=5, timeout_graceful_shutdown=5)

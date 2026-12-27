@@ -149,6 +149,23 @@ class ProjectCLITests(unittest.TestCase):
         self.assertEqual(self.store.list_docs(), [])
         self.assertEqual(self.cli("where")["documents"], {})
 
+    def test_empty_html_stops_preview_and_batch_before_any_publish(self):
+        self.cli("bind", "default")
+        self.file("reviews/a/index.html", "有效文档")
+        invalid = "reviews/b/index.html"
+        self.requests.clear()
+        for body in ("", " \n\t", "\ufeff", "\ufeff\u3000\r\n"):
+            self.file(invalid, body)
+            for args in (("sync",), ("sync", "--apply"), ("publish", invalid)):
+                with self.subTest(body=body, args=args), self.assertRaisesRegex(
+                        SystemExit, r"reviews/b/index\.html.*HTML 文件为空"):
+                    self.cli(*args)
+                self.assertEqual(self.requests, [])
+                self.assertEqual(self.cli("where")["documents"], {})
+                self.assertEqual(self.store.list_docs(), [])
+        self.file(invalid, "\ufeff<p>有效的 UTF-8 文档</p>")
+        self.assertEqual(len(self.cli("sync", "--apply")["documents"]), 2)
+
     def test_batch_conflict_preserves_remote_and_successful_prefix(self):
         self.cli("bind", "default")
         paths = [self.file(f"reviews/{key}/index.html", "v1") for key in ("a", "b", "c")]

@@ -53,3 +53,7 @@ python3 -m reviewhub ask field-notes 1 COMMENT_ID codex --send
 可将 `codex` 换成 `agy`。默认只在终端显示草稿，添加 `--post` 会直接回帖。每段录音最多 8 MiB，保留原声，不自动转写。WAV 和 MP3 可直接发送。可信的 WebM、Ogg 或 MP4 录音可加 `--convert`，由本机 FFmpeg 生成 WAV 副本。
 
 浏览器导出的 JSON 只包含当前版本批注及音频元信息。完整备份请用 `python3 -m reviewhub backup "$HOME/reviewhub-backup.sqlite3"`，目标文件须尚未创建，并妥善保管其中的原文和录音。
+
+### 在原文旁提问
+
+在[已开启此功能的私网主机](deploy/README.md#optional-question-answers)上，点击开放提问旁的「AI 回答」。主机上的 Codex 将所选问题、原文节选、最近讨论与随附录音发给模型。生成的答案只追加到这条讨论，文档保持原样。此功能默认关闭。
