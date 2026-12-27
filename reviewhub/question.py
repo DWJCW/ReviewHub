@@ -52,13 +52,13 @@ def generate(store, doc, item):
     blocks=[{'type':'text','text':prompt+'\n'+json.dumps(context,ensure_ascii=False),'text_elements':[]}]
     with tempfile.TemporaryDirectory(prefix='reviewhub-question-') as tmp:
         cwd = Path(tmp).resolve()
-        if item['audio']:
+        for i, clip in enumerate(item['recordings']):
             try:
-                mime, data=store.audio(item['audio']['id'])
+                mime, data=store.audio(clip['id'])
                 if mime not in ('audio/wav','audio/mpeg'):
                     data=_to_wav(mime,data)
                     mime='audio/wav'
-                audio=cwd/('question.wav' if mime=='audio/wav' else 'question.mp3')
+                audio=cwd/(f'question-{i}.wav' if mime=='audio/wav' else f'question-{i}.mp3')
                 fd=os.open(audio,os.O_EXCL|os.O_WRONLY|os.O_CREAT,0o400)
                 with os.fdopen(fd,'wb') as stream:
                     stream.write(data)

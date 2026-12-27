@@ -46,10 +46,11 @@ def _tools(read_only):
                "audio": {"type": "string", "enum": ["none", "open", "all"], "default": "open"}},
               required=_TARGET, writes=True),
         _tool("fetch_audio", "Cache one recording locally and return its path. No transcription. "
+              "Pass audio_id from list_comments recordings to select a clip (default first). "
               "Set native=true to include WAV/MP3 audio directly. "
               "For trusted WebM/MP4/Ogg, this uses local ffmpeg to create WAV. "
               "8 MiB max before base64 (~33% overhead). On failure see path and native_error.",
-              {**_THREAD, "native": _FALSE}, required=_THREAD, writes=True),
+              {**_THREAD, "native": _FALSE, "audio_id": {**STRING, "pattern": "^[a-f0-9]{32}$"}}, required=_THREAD, writes=True),
     ]
     if not read_only:
         tools.extend([
@@ -58,7 +59,7 @@ def _tools(read_only):
                   required=("name",), writes=True),
             _tool("reply_comment", "Append a plain text agent reply to the specified thread. "
                   "An optional request_id must be unique. Reuse only on an identical retry.",
-                  {**_THREAD, "body": {**STRING, "maxLength": 16000},
+                  {**_THREAD, "expected_edit": OFFSET, "body": {**STRING, "maxLength": 16000},
                    "request_id": {**STRING, "pattern": "^[!-~]{1,128}$"}},
                   required=(*_THREAD, "body"), writes=True),
             _tool("publish_document", "Publish a complete UTF-8 HTML string (10 MiB max). For assets/ or attachments/ use the project CLI rh publish. "

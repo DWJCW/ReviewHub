@@ -9,7 +9,7 @@
 body{margin:0;height:100vh;height:100dvh;display:flex;flex-direction:column;overflow:hidden}
 button,input,textarea,select{font:inherit;color:inherit;min-width:0}
 button,select{border:0;background:none;cursor:pointer}
-button,nav,header,.pick,.row,.tags,.heading,#sound,.quoteBox,#filters,.meta,.badge,.composeTitle,.private{display:flex;align-items:center;gap:7px}
+button,nav,header,.pick,.row,.tags,.heading,.clipRow,.quoteBox,#filters,.meta,.badge,.composeTitle,.private{display:flex;align-items:center;gap:7px}
 button{padding:8px 10px;justify-content:center;border-radius:8px;white-space:nowrap;font-weight:500;transition:background .15s,color .15s,box-shadow .15s}
 button:hover,select:hover{background:#eaeef7;color:#17203b}
 button:disabled{opacity:.5;cursor:default}
@@ -116,7 +116,7 @@ article.selected{border-color:#a5b4ed;box-shadow:0 0 0 2px #e6ebfc}
 .quote:hover,#quote:hover{background:#fff1c9}
 #quote{-webkit-line-clamp:2;flex:1}
 article p{margin:12px 0;white-space:pre-wrap;line-height:1.75}
-article .row{gap:6px;justify-content:flex-end}
+article .row{gap:4px;justify-content:flex-end;flex-wrap:wrap}
 article button{color:#5e6980;font-size:13px;padding:6px 8px}
 article .copyId{margin-right:auto;gap:4px;font-size:12px;color:var(--muted)}
 article .copyId:hover,article .copyId:focus-visible{color:var(--accent)}
@@ -125,7 +125,7 @@ article svg,.tags svg{width:15px;height:15px}
 .voiceText{margin:3px 0;color:#49556f;line-height:1.65;font-size:14px;white-space:pre-wrap}
 .voiceText:not(.expanded){display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;overflow:hidden}
 .voicePreview button{padding:3px 0;color:var(--accent);font-size:13px}
-article .listen{background:var(--wash);color:var(--accent);padding:7px 14px;border-radius:18px;margin:10px 0;gap:8px}
+.listen{background:var(--wash);color:var(--accent);padding:7px 14px;border-radius:18px;margin:10px 0;gap:8px}
 .reply{padding:7px 0 1px 13px;border-left:2px solid #d5deff;margin:12px 0}
 .reply b{font-size:13px;margin-right:10px;color:#394b93}
 .reply p{margin:5px 0}
@@ -496,7 +496,7 @@ html[lang=de] #moveTarget{font-size:14px}
 ::highlight(pdfStrike){background:#ff647324;text-decoration:line-through solid #ca293e 2px}
 [data-tag=delete]{--fg:#b32138;--bg:#ffedf0}
 article:has([data-tag=delete]) .quote{text-decoration:line-through #ca293e 2px}
-article .deleteComment{padding:7px;color:#768197}
+article .editComment,article .deleteComment{padding:7px;color:#768197}
 article .deleteComment:hover,article .deleteComment:focus-visible,#selectionTools [data-action=delete]:hover{background:#ffedf0;color:#b32138}
 #selectionTools{position:fixed;z-index:4;display:flex;max-width:calc(100vw - 16px);background:white;border:1px solid #dce1ef;border-radius:12px;padding:4px;box-shadow:0 4px 20px #17234226,0 1px 3px #17234213;font-size:13px;user-select:none}
 #selectionTools button{gap:5px;padding:8px 10px}
@@ -508,4 +508,26 @@ article .deleteComment:hover,article .deleteComment:focus-visible,#selectionTool
   #selectionTools{font-size:12px}
   #selectionTools button{flex-direction:column;gap:2px;padding:6px 7px;min-width:50px}
   article .row{gap:2px;flex-wrap:wrap}
+}
+
+#editDialog{width:min(480px,calc(100vw - 24px));max-height:90dvh;padding:18px;border:1px solid var(--line);border-radius:18px;color:var(--ink);box-shadow:0 20px 70px #172d6326}
+#editDialog::backdrop{background:#17234755}
+#editTitle{font-size:18px;margin:0 0 14px}
+#editQuote{cursor:default;-webkit-line-clamp:2}
+#editDialog #composer{padding:3px;max-height:none}
+#editDialog :is(.composeTitle,.quoteBox,.tags,#submit svg),aside #cancelEdit{display:none}
+#cancelEdit{margin-left:auto;font-size:13px;color:var(--muted)}
+#editDialog #submit{margin-left:0}
+#composer .row{flex-wrap:wrap}
+#sound{max-height:28dvh;overflow:auto}
+.clipRow{min-height:46px;font-size:13px}
+.clipRow+.clipRow{border-top:1px solid var(--line)}
+.clipRow .listen{margin:4px 0;padding:6px 10px}
+.clipRow .discard{margin-left:auto;flex:none;color:var(--muted)}
+.clipRow .discard:hover{background:#ffedf0;color:#b32138}
+#clipInfo{display:block;margin:4px 0 8px}
+@media(max-width:480px){
+  #editDialog{padding:12px}
+  #editDialog #attach span{display:none}
+  #editDialog #body{font-size:16px}
 }

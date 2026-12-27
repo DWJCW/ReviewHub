@@ -52,7 +52,7 @@ def _to_wav(mime, raw):
 
 
 def build_packet(store, doc_id, version, comment_id, provider, *, convert=False):
-    """Return a method and params template for exactly one selected attachment."""
+    """Return a method and params template for every recording in one selected comment."""
     if provider not in ("codex", "agy"):
         raise ValueError("仅支持 codex 和 agy")
     if type(version) is not int or version < 1:
@@ -63,15 +63,21 @@ def build_packet(store, doc_id, version, comment_id, provider, *, convert=False)
         raise KeyError("指定版本下没有这条批注")
     if not item["audio"]:
         raise ValueError("该批注没有录音")
-    mime, raw = store.audio(item["audio"]["id"])
-    if mime not in ("audio/wav", "audio/mpeg"):
-        if mime not in _DEMUXERS:
-            raise ValueError("不支持该录音格式")
-        if convert is not True:
-            raise ValueError("默认仅导出 WAV 或 MP3。仅对本人可信录音可显式使用 --convert。")
-        raw = _to_wav(mime, raw)
-        mime = "audio/wav"
-    encoded = base64.b64encode(raw).decode("ascii")
+    blocks = []
+    for clip in item.get("recordings", [item["audio"]]):
+        mime, raw = store.audio(clip["id"])
+        if mime not in ("audio/wav", "audio/mpeg"):
+            if mime not in _DEMUXERS:
+                raise ValueError("不支持该录音格式")
+            if convert is not True:
+                raise ValueError("默认仅导出 WAV 或 MP3。仅对本人可信录音可显式使用 --convert。")
+            raw = _to_wav(mime, raw)
+            mime = "audio/wav"
+        encoded = base64.b64encode(raw).decode("ascii")
+        if provider == "codex":
+            blocks.append({"type": "audio", "url": f"data:{mime};base64,{encoded}"})
+        else:
+            blocks.append({"type": "audio", "mimeType": mime, "data": encoded})
     quoted = {"title": doc["title"], "version": version, "tag": item["tag"],
               "selection": item["anchor"].get("exact", ""), "comment": item["body"]}
     text = (
@@ -84,9 +90,9 @@ def build_packet(store, doc_id, version, comment_id, provider, *, convert=False)
     if provider == "codex":
         return {"method": "turn/start", "params": {"threadId": "<THREAD_ID>", "input": [
             {"type": "text", "text": text, "text_elements": []},
-            {"type": "audio", "url": f"data:{mime};base64,{encoded}"},
+            *blocks,
         ]}}
     return {"method": "session/prompt", "params": {"sessionId": "<SESSION_ID>", "prompt": [
         {"type": "text", "text": text},
-        {"type": "audio", "mimeType": mime, "data": encoded},
+        *blocks,
     ]}}

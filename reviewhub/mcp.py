@@ -85,7 +85,8 @@ def _json(obj):
 
 
 def _thread(comment, start):
-    item = _select(comment, "id", "tag", "body", "created_at", "status")
+    item = _select(comment, "id", "tag", "body", "created_at", "status", "edit_id", "edited_at")
+    item["recordings"] = [_select(a, "id", "mime", "size") for a in comment["recordings"]]
     audio = comment.get("audio")
     item["audio"] = _select(audio, "mime", "size") if audio else None
     anchor = _select(comment["anchor"], "blockId", "exact", "prefix", "suffix")
