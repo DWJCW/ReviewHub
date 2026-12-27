@@ -19,6 +19,17 @@ def new_workspace(store, name, workspace=None):
 
 
 def run(store, tool, args, origin):
+    files = None
+    if tool == 'stage_resource':
+        import base64
+        if set(args) not in ({'digest'}, {'digest','content'}):
+            raise ValueError
+        data = base64.b64decode(args['content'], validate=True) if 'content' in args else None
+        return {'present': store.stage(args['digest'], data)}
+    if tool == 'publish_bundle':
+        args = args.copy()
+        files = args.pop('files')
+        tool = 'publish_document'
     if tool not in TOOLS:
         raise KeyError("Unknown operation")
     mcp._validate(TOOLS[tool]["inputSchema"], args)
@@ -42,7 +53,7 @@ def run(store, tool, args, origin):
             item["url"] = origin + "/?doc=" + item["id"]
         return {"documents": page, "total": len(rows), "next_offset": end if end < len(rows) else None}
     if tool == "publish_document":
-        result = store.publish(**args)
+        result = store.publish(**args, files=files)
         result["url"] = origin + "/?doc=" + result["id"]
         return result
     if tool == "reply_comment":
