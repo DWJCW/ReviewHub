@@ -49,7 +49,7 @@ rh sync
 
 Only `reviews/*/index.html` is included in the preview. Inspect the selection, then run `rh sync --apply` to publish. Each file is a separate revision. Network errors can leave a partially published batch. Inspect the remote versions before retrying. Use `rh archive notes --history` for a local copy with all versions and recordings.
 
-The installed MCP and CLI use the device's Tailscale identity over HTTPS. The default cache and binding directory is `~/.local/share/reviewhub-agent/`. Use `inbox`, then `pull_review` for the selected version. Read the cached source as plain text. Ask before forwarding audio to a model. CLI users can select an available audio model with `REVIEWHUB_CODEX_MODEL` or `REVIEWHUB_AGY_MODEL`. Without an override the provider selects its default. Audio support depends on that client and model.
+The installed MCP and CLI use the device's Tailscale identity over HTTPS. The default cache and binding directory is `~/.local/share/reviewhub-agent/`. Use `inbox`, then `pull_review` for the selected version. Read the cached source as plain text. Listen to relevant recordings directly in the current audio-capable model. Ask before forwarding them to a different model. CLI users can select an available audio model with `REVIEWHUB_CODEX_MODEL` or `REVIEWHUB_AGY_MODEL`. Without an override the provider selects its default. Audio support depends on that client and model.
 
 ## Maintenance
 
