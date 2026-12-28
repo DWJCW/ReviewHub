@@ -416,7 +416,27 @@ async function test() {
     assert.equal(await page.locator('article').count(),0);
     await page.setViewportSize({width:360,height:760});
     await selectHTML();
-    assert(await page.locator('#selectionTools').evaluate(el=>el.getBoundingClientRect().right<=innerWidth));
+    // Leave room for the native Copy / Look Up menu on either side of the text.
+    const checkSelectionTools = async (reader,selection) => {
+      const tools = await page.locator('#selectionTools').boundingBox();
+      assert(tools.x>=0 && tools.x+tools.width<=page.viewportSize().width);
+      assert(Math.abs(tools.x+tools.width/2-reader.x-reader.width/2)<1);
+      assert(tools.y>=reader.y && tools.y+tools.height<=reader.y+reader.height);
+      assert(tools.y+tools.height<=selection.y-80 || tools.y>=selection.y+selection.height+80);
+    };
+    const checkHTMLTools = async () => {
+      const reader = await page.locator('iframe').boundingBox();
+      const {top,height} = await para.evaluate(()=>getSelection().getRangeAt(0).getBoundingClientRect().toJSON());
+      await checkSelectionTools(reader,{y:reader.y+top,height});
+    };
+    await checkHTMLTools();
+    await para.evaluate(el=>{
+      getSelection().removeAllRanges();
+      el.scrollIntoView({block:'start'});
+    });
+    await page.locator('#selectionTools').waitFor({state:'hidden'});
+    await selectHTML();
+    await checkHTMLTools();
     await snap('mobile-selection');
     await page.click('[data-action=question]');
     await page.locator('#body:focus').waitFor();
@@ -611,6 +631,13 @@ async function test() {
     await pdfPage(1).locator('.textLayer span').first().waitFor();
     assert.equal(await page.locator('.pdfPage').count(),24);
     assert(await page.locator('.pdfPage canvas').count()<5);
+    await page.setViewportSize({width:390,height:844});
+    const pdfText = pdfPage(1).getByText('Repeat');
+    await pdfText.dblclick();
+    await page.locator('#selectionTools').waitFor();
+    await checkSelectionTools(await page.locator('.pdfScroll').boundingBox(),await pdfText.boundingBox());
+    await page.keyboard.press('Escape');
+    await page.setViewportSize({width:1360,height:860});
     await page.mouse.move(350,520);
     await page.mouse.wheel(0,1200);
     await page.waitForFunction(()=>+document.querySelector('#pdfView input').value>=2);
