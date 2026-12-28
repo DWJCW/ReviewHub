@@ -277,17 +277,22 @@ function offerSelection(value, rect) {
   const {left,top,bottom,width} = rect;
   if (![left,top,bottom,width].every(Number.isFinite)) return;
   const bounds = (doc.pdf ? $('.pdfScroll') : frame).getBoundingClientRect();
-  const x = left + width/2 + (doc.pdf ? 0 : bounds.left);
   const y = doc.pdf ? 0 : bounds.top;
   if (bottom+y < bounds.top || top+y > bounds.bottom) return;
   if (mobile.matches) showOutline(false);
   pendingSelection = value;
   selectionTools.hidden = false;
   const w = selectionTools.offsetWidth, h = selectionTools.offsetHeight;
-  const above = top+y-h-8;
+  // Native touch menus can appear above or below the selection. Keep the
+  // actions at the farther edge of the reader, clear of its navigation bars.
+  const dock = mobile.matches || matchMedia('(pointer: coarse)').matches;
+  const x = dock ? bounds.left+bounds.width/2 : left+width/2+(doc.pdf ? 0 : bounds.left);
   selectionTools.style.left = Math.max(8,Math.min(innerWidth-w-8,x-w/2))+'px';
-  selectionTools.style.top = Math.max(bounds.top,Math.min(bounds.bottom-h-4,
-    above >= bounds.top ? above : bottom+y+8))+'px';
+  const above = top+y-bounds.top, below = bounds.bottom-(bottom+y);
+  const position = dock
+    ? (above > below ? bounds.top+8 : bounds.bottom-h-8)
+    : (above >= h+8 ? top+y-h-8 : bottom+y+8);
+  selectionTools.style.top = Math.max(bounds.top,Math.min(bounds.bottom-h-4,position))+'px';
 }
 function chooseAction(action) {
   const value = pendingSelection;
