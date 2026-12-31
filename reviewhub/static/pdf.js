@@ -1,59 +1,149 @@
 // Mozilla PDF.js 6.5.438 legacy build, Apache-2.0 (see pdfjs/LICENSE).
 import {getDocument, GlobalWorkerOptions, PDFDataRangeTransport, TextLayer} from './pdfjs/pdf.min.mjs';
 const {tr} = ReviewLocale;
-GlobalWorkerOptions.workerSrc = '/pdfjs/pdf.worker.min.mjs';
+const assetBase = new URL('.',import.meta.url);
+GlobalWorkerOptions.workerSrc = new URL('pdfjs/pdf.worker.min.mjs',assetBase).href;
+const READ_CHUNK = 128*1024, READ_CONCURRENCY=3;
+
+function abortReason(signal) {
+  return signal.reason || new DOMException('Aborted','AbortError');
+}
+function delay(ms,signal) {
+  return new Promise((resolve,reject)=>{
+    if (signal.aborted) return reject(abortReason(signal));
+    const cancel=()=>{
+      clearTimeout(timer);
+      reject(abortReason(signal));
+    };
+    const timer=setTimeout(()=>{
+      signal.removeEventListener('abort',cancel);
+      resolve();
+    },ms);
+    signal.addEventListener('abort',cancel,{once:true});
+  });
+}
+
+// Bound every attempt, and retry only transient/network failures. A timeout
+// cancels that attempt, not the document. Changing versions aborts everything.
+export async function readWithRetry(read, signal, timeout=30000, backoffs=[250,750]) {
+  for (let attempt=0;;attempt++) {
+    if (signal.aborted) throw abortReason(signal);
+    const controller=new AbortController();
+    const cancel=()=>controller.abort(abortReason(signal));
+    signal.addEventListener('abort',cancel,{once:true});
+    const timer=setTimeout(()=>controller.abort(new DOMException('Timed out','TimeoutError')),timeout);
+    try {
+      const result=await read(controller.signal);
+      if (controller.signal.aborted) throw abortReason(controller.signal);
+      return result;
+    } catch(err) {
+      if (signal.aborted) throw abortReason(signal);
+      if (attempt>=backoffs.length ||
+          (err.status && ![408,429,500,502,503,504].includes(err.status))) throw err;
+    } finally {
+      clearTimeout(timer);
+      signal.removeEventListener('abort',cancel);
+    }
+    await delay(backoffs[attempt],signal);
+  }
+}
+
+// PDF.js may request overlapping ranges from several visible pages. Share an
+// in-flight chunk and bound concurrency across all pages, not just one range.
+export function limitedReads(read,signal) {
+  const pending=new Map(), queue=[];
+  let active=0;
+  function pump() {
+    while (!signal.aborted && active<READ_CONCURRENCY && queue.length) {
+      const {start,end,resolve,reject}=queue.shift();
+      active++;
+      Promise.resolve().then(()=>read(start,end)).then(resolve,reject).finally(()=>{
+        active--;
+        pump();
+      });
+    }
+  }
+  signal.addEventListener('abort',()=>{
+    for (const job of queue.splice(0)) job.reject(abortReason(signal));
+  },{once:true});
+  return (start,end)=>{
+    if (signal.aborted) return Promise.reject(abortReason(signal));
+    const key=start+':'+end;
+    if (pending.has(key)) return pending.get(key);
+    const promise=new Promise((resolve,reject)=>queue.push({start,end,resolve,reject}));
+    pending.set(key,promise);
+    promise.then(()=>pending.delete(key),()=>pending.delete(key));
+    pump();
+    return promise;
+  };
+}
 
 function open(size, chunk, read, fail) {
   const transport = new PDFDataRangeTransport(size, null);
+  let disposing;
+  function dispose() {
+    // Several simultaneous ranges can fail or be canceled together.
+    return disposing ??= task.destroy();
+  }
   transport.requestDataRange = async (start,end) => {
     try {
       const bytes = new Uint8Array(end-start);
-      for (let i=start; i<end; i+=chunk) {
-        const data = await read(i,Math.min(i+chunk,end));
-        bytes.set(new Uint8Array(data),i-start);
+      for (let i=start; i<end; i+=chunk*READ_CONCURRENCY) {
+        const batch=[];
+        for (let j=i; j<Math.min(i+chunk*READ_CONCURRENCY,end); j+=chunk) {
+          batch.push(read(j,Math.min(j+chunk,end)).then(data=>
+            bytes.set(new Uint8Array(data),j-start)));
+        }
+        await Promise.all(batch);
       }
-      transport.onDataRange(start,bytes);
-    } catch (err) { fail(err); task.destroy(); }
+      if (!task.destroyed) transport.onDataRange(start,bytes);
+    } catch (err) {
+      fail(err);
+      dispose().catch(()=>{});
+    }
   };
   const task = getDocument({range:transport,rangeChunkSize:chunk,disableStream:true,
-    cMapUrl:location.origin+'/pdfjs/cmaps/',cMapPacked:true,
-    standardFontDataUrl:location.origin+'/pdfjs/standard_fonts/',
+    cMapUrl:new URL('pdfjs/cmaps/',assetBase).href,cMapPacked:true,
+    standardFontDataUrl:new URL('pdfjs/standard_fonts/',assetBase).href,
     disableAutoFetch:true,useWasm:false,isEvalSupported:false,maxImageSize:32000000});
-  return task;
+  return {task,dispose};
 }
 
 export async function check(file) {
-  const task = open(file.size,1048576,(a,b)=>file.slice(a,b).arrayBuffer(),()=>{});
+  const {task,dispose} = open(file.size,1048576,(a,b)=>file.slice(a,b).arrayBuffer(),()=>{});
   try {
     const pdf = await task.promise;
     await pdf.getPage(1);
   } catch { throw new Error(tr('pdfInvalid')); }
-  finally { await task.destroy(); }
+  finally { await dispose(); }
 }
 
-export function reader(root,doc,api,select,update,toast) {
+export function reader(root,doc,api,select,update,toast,retry) {
   root.innerHTML = '<nav><input type="number" min="1" aria-label="页码"> / <span>…</span><button aria-label="缩小">−</button><button aria-label="放大">+</button><button id="pdfUpdate">上传新版</button></nav><div class="pdfScroll"></div>';
   const [minus,plus,revise] = root.querySelectorAll('button');
   const input = root.querySelector('input'), scroll = root.lastElementChild;
-  const {size,chunk} = doc.pdf;
+  const {size,sha256:digest} = doc.pdf;
   const controller = new AbortController();
   function labels() {
     for (const [control,id] of [[input,'pdfPage'],[minus,'pdfOut'],[plus,'pdfIn']])
       control.setAttribute('aria-label',tr(id));
     revise.textContent=tr('pdfRevise');
+    for (const label of root.querySelectorAll('[data-pdf-label]'))
+      label.textContent=tr(label.dataset.pdfLabel,{page:label.dataset.page});
   }
   labels();
   document.addEventListener('reviewhub-language',labels,{signal:controller.signal});
-  const task = open(size,chunk,async start => {
-    const blob = await api('docs/'+doc.id+'/pdf/'+doc.version+'/'+start/chunk,null,
-      {binary:true,signal:controller.signal});
+  const read=limitedReads((start,end)=>readWithRetry(async signal=>{
+    const blob=await api('docs/'+doc.id+'/pdf/'+doc.version+'/content',null,
+      {binary:true,range:{start,end,size,digest},signal});
     return blob.arrayBuffer();
-  },err=>{if (!controller.signal.aborted) toast(err.message);});
+  },controller.signal),controller.signal);
+  const {task,dispose}=open(size,READ_CHUNK,read,showFailure);
   // Keep lightweight page slots for scrolling. Only nearby slots own a canvas,
   // text layer or render task. Estimate unread page heights from page one.
   const strip=document.createElement('div'), active=new Map(), dimensions=new Map();
   strip.className='pdfStrip';
-  let pdf, zoom=1, width=0, generation=0, comments=[], outline, focused, frameId;
+  let pdf, zoom=1, width=0, generation=0, comments=[], outline, focused, frameId, failed=false;
   const slot = n => strip.children[n-1];
   const locate = a => {
     const [kind,page,pos] = (a?.blockId || '').split(':');
@@ -87,6 +177,38 @@ export function reader(root,doc,api,select,update,toast) {
     if (r) CSS.highlights.set('pdfFocus',new Highlight(r));
     else CSS.highlights.delete('pdfFocus');
   }
+  function loading(page) {
+    const status=document.createElement('div'), label=document.createElement('span');
+    status.className='pdfLoading';
+    status.setAttribute('role','status');
+    label.dataset.pdfLabel=page?'pdfPageLoading':'pdfLoad';
+    if(page) label.dataset.page=page;
+    label.textContent=tr(label.dataset.pdfLabel,{page});
+    status.append(label);
+    return status;
+  }
+  function errorBox() {
+    const status=document.createElement('div'), label=document.createElement('span'), button=document.createElement('button');
+    status.className='pdfLoadError';
+    status.setAttribute('role','alert');
+    label.dataset.pdfLabel='pdfFailure';
+    label.textContent=tr('pdfFailure');
+    button.type='button';
+    button.dataset.pdfLabel='pdfRetry';
+    button.textContent=tr('pdfRetry');
+    button.onclick=retry;
+    status.append(label,button);
+    return status;
+  }
+  function showFailure() {
+    if (controller.signal.aborted) return;
+    failed=true;
+    controller.abort();
+    resize.disconnect();
+    for (const n of active.keys()) release(n);
+    scroll.removeAttribute('aria-busy');
+    scroll.replaceChildren(errorBox());
+  }
   function pageAt(y) {
     let lo=1, hi=strip.childElementCount;
     while (lo<hi) {
@@ -116,11 +238,15 @@ export function reader(root,doc,api,select,update,toast) {
     active.delete(n);
     job.render?.cancel();
     job.text?.cancel();
+    slot(n).removeAttribute('aria-busy');
     slot(n).replaceChildren();
   }
   async function paint(n,job) {
     const box=slot(n);
     let page;
+    const status=loading(n);
+    box.setAttribute('aria-busy','true');
+    box.replaceChildren(status);
     try {
       page=await pdf.getPage(n);
       if (active.get(n)!==job) return;
@@ -134,17 +260,23 @@ export function reader(root,doc,api,select,update,toast) {
       const ratio=Math.min(devicePixelRatio,Math.sqrt(12000000/(viewport.width*viewport.height)),8192/Math.max(viewport.width,viewport.height));
       canvas.width=Math.ceil(viewport.width*ratio);
       canvas.height=Math.ceil(viewport.height*ratio);
-      box.replaceChildren(canvas,text);
+      box.replaceChildren(canvas,text,status);
       job.render=page.render({canvas,viewport,transform:[ratio,0,0,ratio,0,0]});
       job.text=new TextLayer({container:text,viewport,textContentSource:page.streamTextContent()});
       await Promise.all([job.render.promise,job.text.render()]);
       if (active.get(n)!==job) return;
+      status.remove();
+      box.setAttribute('aria-busy','false');
       job.layer=text;
       mark(comments);
       schedule();
       return viewport;
     } catch (err) {
-      if (active.get(n)===job) { box.textContent=tr('pdfFailure'); console.error(err); }
+      if (active.get(n)===job && !controller.signal.aborted) {
+        failed=true;
+        box.removeAttribute('aria-busy');
+        box.replaceChildren(errorBox());
+      }
     } finally {
       page?.cleanup();
     }
@@ -168,7 +300,9 @@ export function reader(root,doc,api,select,update,toast) {
         released=true;
       }
     }
-    for (let n=first; n<=last; n++) ensure(n);
+    const center=pageAt(y+h*.3);
+    const near=Array.from({length:last-first+1},(_,i)=>first+i);
+    for (const n of near.sort((a,b)=>Math.abs(a-center)-Math.abs(b-center))) ensure(n);
     if (released) mark(comments);
     updatePage();
   }
@@ -195,7 +329,8 @@ export function reader(root,doc,api,select,update,toast) {
   }
   const resize=new ResizeObserver(layout);
   async function init() {
-    scroll.textContent=tr('pdfLoad');
+    scroll.setAttribute('aria-busy','true');
+    scroll.replaceChildren(loading());
     try {
       pdf=await task.promise;
       const first=await pdf.getPage(1);
@@ -208,11 +343,13 @@ export function reader(root,doc,api,select,update,toast) {
         box.dataset.page=n;
         strip.append(box);
       }
+      scroll.removeAttribute('aria-busy');
       scroll.replaceChildren(strip);
       layout();
       resize.observe(scroll);
     } catch (err) {
-      if (!controller.signal.aborted) { scroll.textContent=tr('pdfFailure'); console.error(err); }
+      showFailure();
+      dispose().catch(()=>{});
     }
   }
   const ready=init();
@@ -252,8 +389,9 @@ export function reader(root,doc,api,select,update,toast) {
     focused=anchor;
     select(null);
     scroll.scrollTo(0,slot(n).offsetTop);
+    const rendered=ensure(n);
     visiblePages();
-    const viewport=await ensure(n);
+    const viewport=await rendered;
     if (!viewport || current!==generation || !active.has(n)) return;
     if (anchor) {
       const r=locate(anchor);
@@ -289,13 +427,13 @@ export function reader(root,doc,api,select,update,toast) {
   minus.onclick=()=>{zoom=Math.max(.5,zoom/1.25);layout();};
   plus.onclick=()=>{zoom=Math.min(4,zoom*1.25);layout();};
   revise.onclick=update;
-  return {mark,bookmarks,goTo,jump:a=>show(+a.blockId.split(':')[1],a),close(){
+  return {mark,bookmarks,goTo,failed:()=>failed,jump:a=>show(+a.blockId.split(':')[1],a),close(){
     generation++;
     controller.abort();
     cancelAnimationFrame(frameId);
     resize.disconnect();
     for (const n of active.keys()) release(n);
-    task.destroy();
+    dispose().catch(()=>{});
     for (const key of ['pdfSaved','pdfStrike','pdfFocus']) CSS.highlights?.delete(key);
     root.replaceChildren();
   }};

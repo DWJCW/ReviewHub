@@ -444,6 +444,37 @@ class Store:
                 raise KeyError
             return row[0]
 
+    def pdf_range(self, doc_id, version, start, end):
+        """Read one bounded, inclusive byte range, without rewriting stored PDFs.
+
+        Return (size, digest, bytes or None); None indicates an unsatisfiable
+        or oversized range. The original upload/download chunk layout stays intact.
+        """
+        if type(start) is not int or type(end) is not int or start < 0:
+            raise ValueError("invalid PDF range")
+        with self._db() as db:
+            db.execute("BEGIN")
+            row = db.execute("""SELECT token,size,digest FROM pdf_files
+                                WHERE doc_id=? AND version=?""", (doc_id, version)).fetchone()
+            if row is None:
+                raise KeyError("PDF not found")
+            token, size, digest = row
+            stop = min(end + 1, size)
+            if start >= stop or end - start + 1 > PDF_CHUNK:
+                return size, digest, None
+            parts = bytearray()
+            while start < stop:
+                part, offset = divmod(start, PDF_CHUNK)
+                length = min(PDF_CHUNK - offset, stop - start)
+                chunk = db.execute("""SELECT substr(content,?,?) FROM pdf_parts
+                                      WHERE token=? AND part=?""",
+                                   (offset + 1, length, token, part)).fetchone()
+                if chunk is None or len(chunk[0]) != length:
+                    raise sqlite3.DatabaseError("incomplete PDF storage")
+                parts.extend(chunk[0])
+                start += length
+            return size, digest, bytes(parts)
+
     def finish_pdf(self, token, title, workspace, doc_id, base_version):
         if not isinstance(token,str) or not re.fullmatch("[a-f0-9]{32}",token):
             raise ValueError

@@ -166,6 +166,22 @@ class GatewayTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(self.app.store, "list_docs", side_effect=RuntimeError("private data")):
             self.assertEqual((await self.call())[0], 500)
 
+    async def test_pdf_range_never_bypasses_identity(self):
+        raw = b"%PDF-1.7\nrange test\n%%EOF"
+        token = self.app.store.start_pdf(len(raw))["token"]
+        self.app.store.put_pdf(token, 0, raw)
+        self.app.store.finish_pdf(token, "PDF", "default", "pdf", 0)
+        path = "/api/docs/pdf/pdf/1/content"
+        good = {b"range": b"bytes=0-7", b"accept-encoding": b"gzip"}
+        self.assertEqual((await self.call(path, headers={**good, b"tailscale-user-login":None}))[0],403)
+        self.assertEqual((await self.call(path, headers={**good, b"sec-fetch-site":b"cross-site"}))[0],403)
+        self.assertEqual((await self.call(path, headers=good, extra=[(b"range", b"bytes=8-9")]))[0],400)
+        status, headers, data = await self.call(path, headers=good)
+        self.assertEqual((status, data),(206,raw[:8]))
+        self.assertEqual(headers[b"content-range"],f"bytes 0-7/{len(raw)}".encode())
+        self.assertNotIn(b"content-encoding",headers)
+        self.assertEqual((await self.call(path,headers={b"range":b"bytes=999-1000"}))[0],416)
+
     async def test_audio_and_lifespan(self):
         raw = b"RIFF1234WAVEprivate"
         item = self.app.store.comment("test", 1, {}, "", "edit", ("audio/wav", raw))
