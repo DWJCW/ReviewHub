@@ -50,7 +50,7 @@ export async function readWithRetry(read, signal, timeout=30000, backoffs=[250,7
 
 // PDF.js may request overlapping ranges from several visible pages. Share an
 // in-flight chunk and bound concurrency across all pages, not just one range.
-function limitedReads(read,signal) {
+export function limitedReads(read,signal) {
   const pending=new Map(), queue=[];
   let active=0;
   function pump() {
@@ -80,6 +80,11 @@ function limitedReads(read,signal) {
 
 function open(size, chunk, read, fail) {
   const transport = new PDFDataRangeTransport(size, null);
+  let disposing;
+  function dispose() {
+    // Several simultaneous ranges can fail or be canceled together.
+    return disposing ??= task.destroy();
+  }
   transport.requestDataRange = async (start,end) => {
     try {
       const bytes = new Uint8Array(end-start);
@@ -94,23 +99,23 @@ function open(size, chunk, read, fail) {
       if (!task.destroyed) transport.onDataRange(start,bytes);
     } catch (err) {
       fail(err);
-      if (!task.destroyed) task.destroy().catch(()=>{});
+      dispose().catch(()=>{});
     }
   };
   const task = getDocument({range:transport,rangeChunkSize:chunk,disableStream:true,
     cMapUrl:new URL('pdfjs/cmaps/',assetBase).href,cMapPacked:true,
     standardFontDataUrl:new URL('pdfjs/standard_fonts/',assetBase).href,
     disableAutoFetch:true,useWasm:false,isEvalSupported:false,maxImageSize:32000000});
-  return task;
+  return {task,dispose};
 }
 
 export async function check(file) {
-  const task = open(file.size,1048576,(a,b)=>file.slice(a,b).arrayBuffer(),()=>{});
+  const {task,dispose} = open(file.size,1048576,(a,b)=>file.slice(a,b).arrayBuffer(),()=>{});
   try {
     const pdf = await task.promise;
     await pdf.getPage(1);
   } catch { throw new Error(tr('pdfInvalid')); }
-  finally { await task.destroy(); }
+  finally { await dispose(); }
 }
 
 export function reader(root,doc,api,select,update,toast,retry) {
@@ -124,7 +129,7 @@ export function reader(root,doc,api,select,update,toast,retry) {
       control.setAttribute('aria-label',tr(id));
     revise.textContent=tr('pdfRevise');
     for (const label of root.querySelectorAll('[data-pdf-label]'))
-      label.textContent=tr(label.dataset.pdfLabel);
+      label.textContent=tr(label.dataset.pdfLabel,{page:label.dataset.page});
   }
   labels();
   document.addEventListener('reviewhub-language',labels,{signal:controller.signal});
@@ -133,7 +138,7 @@ export function reader(root,doc,api,select,update,toast,retry) {
       {binary:true,range:{start,end,size,digest},signal});
     return blob.arrayBuffer();
   },controller.signal),controller.signal);
-  const task=open(size,READ_CHUNK,read,showFailure);
+  const {task,dispose}=open(size,READ_CHUNK,read,showFailure);
   // Keep lightweight page slots for scrolling. Only nearby slots own a canvas,
   // text layer or render task. Estimate unread page heights from page one.
   const strip=document.createElement('div'), active=new Map(), dimensions=new Map();
@@ -172,12 +177,13 @@ export function reader(root,doc,api,select,update,toast,retry) {
     if (r) CSS.highlights.set('pdfFocus',new Highlight(r));
     else CSS.highlights.delete('pdfFocus');
   }
-  function loading() {
+  function loading(page) {
     const status=document.createElement('div'), label=document.createElement('span');
     status.className='pdfLoading';
     status.setAttribute('role','status');
-    label.dataset.pdfLabel='pdfLoad';
-    label.textContent=tr('pdfLoad');
+    label.dataset.pdfLabel=page?'pdfPageLoading':'pdfLoad';
+    if(page) label.dataset.page=page;
+    label.textContent=tr(label.dataset.pdfLabel,{page});
     status.append(label);
     return status;
   }
@@ -238,7 +244,7 @@ export function reader(root,doc,api,select,update,toast,retry) {
   async function paint(n,job) {
     const box=slot(n);
     let page;
-    const status=loading();
+    const status=loading(n);
     box.setAttribute('aria-busy','true');
     box.replaceChildren(status);
     try {
@@ -343,7 +349,7 @@ export function reader(root,doc,api,select,update,toast,retry) {
       resize.observe(scroll);
     } catch (err) {
       showFailure();
-      if (!task.destroyed) task.destroy().catch(()=>{});
+      dispose().catch(()=>{});
     }
   }
   const ready=init();
@@ -427,7 +433,7 @@ export function reader(root,doc,api,select,update,toast,retry) {
     cancelAnimationFrame(frameId);
     resize.disconnect();
     for (const n of active.keys()) release(n);
-    if (!task.destroyed) task.destroy().catch(()=>{});
+    dispose().catch(()=>{});
     for (const key of ['pdfSaved','pdfStrike','pdfFocus']) CSS.highlights?.delete(key);
     root.replaceChildren();
   }};

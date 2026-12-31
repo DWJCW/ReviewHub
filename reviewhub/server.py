@@ -2,6 +2,7 @@
 import base64
 import gzip
 from functools import lru_cache
+from io import BytesIO
 from hashlib import sha256
 import zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -25,21 +26,32 @@ STATIC = {"/": ("index.html", "text/html; charset=utf-8"),
 for name in ("pdf.min.mjs","pdf.worker.min.mjs"):
     STATIC["/pdfjs/"+name] = ("pdfjs/"+name, "text/javascript; charset=utf-8")
 STATIC["/pdf.js"] = ("pdf.js", "text/javascript; charset=utf-8")
-@lru_cache(maxsize=1)
+# Freeze the entire reader build when the process starts. Deployment can
+# replace files in the checkout before restarting this process; deriving the
+# hash and reading a resource at different times would violate immutable URLs.
+_ASSET_BYTES = {name: (ROOT / name).read_bytes() for name in
+                sorted({name for name, _ in STATIC.values()} | {"pdfjs/resources.zip"})}
+
+
 def _asset_prefix():
-    # All related reader modules and font resources share one immutable build
-    # URL. A new shell always obtains the current build, never cached old JS.
+    return _ASSET_PREFIX
+
+
+def _asset_digest():
     digest = sha256()
-    for name in sorted({name for name, _ in STATIC.values()} | {"pdfjs/resources.zip"}):
+    for name, content in _ASSET_BYTES.items():
         digest.update(name.encode())
-        digest.update((ROOT / name).read_bytes())
+        digest.update(content)
     return "/assets/" + digest.hexdigest()[:16]
+
+
+_ASSET_PREFIX = _asset_digest()
 
 
 @lru_cache(maxsize=16)
 def _static_payload(page):
     name, mime = STATIC[page]
-    raw = (ROOT / name).read_bytes()
+    raw = _ASSET_BYTES[name]
     if page == "/":
         prefix = _asset_prefix().encode()
         for file in (b"/app.css", b"/app.js", b"/i18n.js"):
@@ -224,7 +236,7 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, compressed if encoded else raw, mime,
                               cache=static_cache, headers=headers)
         if not post and re.fullmatch(r"/pdfjs/(?:cmaps|standard_fonts)/[a-zA-Z0-9_-]+\.(?:bcmap|ttf|pfb)", page):
-            with zipfile.ZipFile(ROOT/"pdfjs/resources.zip") as resources:
+            with zipfile.ZipFile(BytesIO(_ASSET_BYTES["pdfjs/resources.zip"])) as resources:
                 data = resources.read(page.removeprefix("/pdfjs/"))
             return self._send(200, data, "font/ttf" if page.endswith(".ttf") else "application/octet-stream",
                               cache=static_cache)

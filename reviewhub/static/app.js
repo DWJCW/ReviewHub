@@ -98,6 +98,11 @@ if (direct) {
   $('#connectionInfo').onclick = () => $('#connectionDialog').showModal();
   $('#closeConnection').onclick = () => $('#connectionDialog').close();
 }
+async function loadPDFModule() {
+  try { return await import(new URL('pdf.js',assetBase)); }
+  catch { throw new Error(tr('pdfRefreshPage')); }
+}
+
 class LoginRequired extends Error {
   constructor() { super(); this.status=401; }
 }
@@ -789,9 +794,26 @@ async function load(id, version, code, selected = workspace) {
       $('#pdfView').hidden = false;
       if (!same || !pdfReader || pdfReader.failed()) {
         pdfReader?.close();
-        const {reader} = await import(new URL('pdf.js',assetBase));
-        pdfReader = reader($('#pdfView'), doc, api, offerSelection,
-          () => uploadPdf(doc.workspace,doc), toast, () => load(doc.id,doc.version));
+        pdfReader=null;
+        const loadingBox=el('div',null,'pdfScroll'), loading=el('div',null,'pdfLoading');
+        loading.setAttribute('role','status');
+        loading.append(el('span',tr('pdfLoad')));
+        loadingBox.append(loading);
+        $('#pdfView').replaceChildren(loadingBox);
+        try {
+          const {reader} = await loadPDFModule();
+          pdfReader = reader($('#pdfView'), doc, api, offerSelection,
+            () => uploadPdf(doc.workspace,doc), toast, () => load(doc.id,doc.version));
+        } catch {
+          // A tab open during deployment may reference a retired asset URL.
+          // Never serve new bytes for the old build hash; request a new shell.
+          const message=el('div',null,'pdfScroll'), status=el('div',null,'pdfLoadError');
+          status.setAttribute('role','alert');
+          const label=el('span',tr('pdfRefreshPage')), reload=btn(tr('pdfRefreshAction'),null,()=>location.reload());
+          status.append(label,reload);
+          message.append(status);
+          $('#pdfView').replaceChildren(message);
+        }
       }
     }
     pickers();
@@ -1548,7 +1570,7 @@ function uploadPdf(space, previous) {
     button.disabled = true;
     try {
       button.textContent = tr('pdfCheck');
-      const {check} = await import(new URL('pdf.js',assetBase));
+      const {check} = await loadPDFModule();
       await check(file);
       const {token,chunk} = await api('pdf/start',{size:file.size});
       for (let i=0; i*chunk<file.size; i++) {

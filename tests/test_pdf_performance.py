@@ -6,9 +6,12 @@ from hashlib import sha256
 from pathlib import Path
 import re
 import tempfile
+import zipfile
+from unittest.mock import patch
 import threading
 import unittest
 
+from reviewhub import server
 from reviewhub.server import Hub, ROOT
 from reviewhub.store import Store, PDF_CHUNK
 
@@ -107,3 +110,28 @@ class PDFPerformanceTests(unittest.TestCase):
             self.assertEqual(self.request(path)[1]["cache-control"],"no-store")
         self.assertEqual(self.request("/assets/"+"0"*16+"/app.js")[0],404)
         self.assertEqual(self.request(app_path.replace("app.js","../api/docs/pdf"))[0],404)
+
+    def test_immutable_build_survives_files_changing_before_first_request(self):
+        # Deployment may fast-forward the checkout before restarting the old
+        # process. A previously advertised URL must never serve newer bytes.
+        _, _, index = self.request("/")
+        prefix = re.search(rb'src="(/assets/[0-9a-f]{16})/app\.js"', index)[1].decode()
+        original = (ROOT/"pdf.js").read_bytes()
+        with zipfile.ZipFile(ROOT/"pdfjs/resources.zip") as resources:
+            name = next(name for name in resources.namelist() if name.endswith(".bcmap"))
+            cmap = resources.read(name)
+        with tempfile.TemporaryDirectory() as folder:
+            new_root = Path(folder)
+            (new_root/"pdfjs").mkdir()
+            (new_root/"pdf.js").write_bytes(b"// newer asset")
+            with zipfile.ZipFile(new_root/"pdfjs/resources.zip","w") as resources:
+                resources.writestr(name,b"new resource")
+            server._static_payload.cache_clear()
+            try:
+                with patch.object(server,"ROOT",new_root):
+                    status, _, body = self.request(prefix+"/pdf.js")
+                    self.assertEqual((status, body),(200,original))
+                    status, _, body = self.request(prefix+"/pdfjs/"+name)
+                    self.assertEqual((status, body),(200,cmap))
+            finally:
+                server._static_payload.cache_clear()
