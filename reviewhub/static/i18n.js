@@ -11,6 +11,7 @@ const ReviewLocale = (() => {
     pdfOut: ['缩小','Zoom out','Verkleinern'],
     pdfIn: ['放大','Zoom in','Vergrößern'],
     pdfLoad: ['正在加载 PDF…','Loading PDF…','PDF wird geladen…'],
+    pdfRetry: ['重新加载 PDF','Retry PDF','PDF erneut laden'],
     pdfFailure: ['PDF 加载失败，请刷新重试','Could not load PDF. Reload to retry.','PDF konnte nicht geladen werden. Bitte neu laden.'],
     noBookmarks: ['此 PDF 没有书签','No bookmarks in this PDF','Dieses PDF hat keine Lesezeichen'],
     bookmarkError: ['无法读取书签','Could not read bookmark','Lesezeichen nicht verfügbar'],

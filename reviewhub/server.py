@@ -1,5 +1,8 @@
 """Loopback UI and shared review API. Private proxy ingress is isolated in private.py."""
 import base64
+import gzip
+from functools import lru_cache
+from hashlib import sha256
 import zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
@@ -22,6 +25,43 @@ STATIC = {"/": ("index.html", "text/html; charset=utf-8"),
 for name in ("pdf.min.mjs","pdf.worker.min.mjs"):
     STATIC["/pdfjs/"+name] = ("pdfjs/"+name, "text/javascript; charset=utf-8")
 STATIC["/pdf.js"] = ("pdf.js", "text/javascript; charset=utf-8")
+@lru_cache(maxsize=1)
+def _asset_prefix():
+    # All related reader modules and font resources share one immutable build
+    # URL. A new shell always obtains the current build, never cached old JS.
+    digest = sha256()
+    for name in sorted({name for name, _ in STATIC.values()} | {"pdfjs/resources.zip"}):
+        digest.update(name.encode())
+        digest.update((ROOT / name).read_bytes())
+    return "/assets/" + digest.hexdigest()[:16]
+
+
+@lru_cache(maxsize=16)
+def _static_payload(page):
+    name, mime = STATIC[page]
+    raw = (ROOT / name).read_bytes()
+    if page == "/":
+        prefix = _asset_prefix().encode()
+        for file in (b"/app.css", b"/app.js", b"/i18n.js"):
+            raw = raw.replace(b'"' + file + b'"', b'"' + prefix + file + b'"')
+    compressed = gzip.compress(raw, compresslevel=9, mtime=0)
+    return raw, compressed, mime
+
+
+def _accepts_gzip(headers):
+    qualities = {}
+    for field in headers.get_all("Accept-Encoding", []):
+        for item in field.split(","):
+            coding, *parameters = item.lower().strip().split(";")
+            quality = 1.0
+            for parameter in parameters:
+                match = re.fullmatch(r"q\s*=\s*(0(?:\.\d{0,3})?|1(?:\.0{0,3})?)", parameter.strip())
+                quality = float(match[1]) if match else 0.0
+            coding = coding.strip()
+            qualities[coding] = max(qualities.get(coding, 0), quality)
+    return qualities.get("gzip", qualities.get("*", 0)) > 0
+
+
 CSP = (f"default-src 'none'; script-src 'self' '{SCRIPT_HASH}'; style-src 'self' '{STYLE_HASH}'; "
        "worker-src 'self'; font-src 'self' blob: data:; img-src data: blob:; frame-src 'self'; connect-src 'self'; media-src blob:; "
        "object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
@@ -77,7 +117,7 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass  # No titles, URL parameters, credentials or audio in console.
 
-    def _send(self, status, body, mime=None, disposition=None):
+    def _send(self, status, body, mime=None, disposition=None, *, cache="no-store", headers=()):
         if not mime:
             body = json.dumps(body, ensure_ascii=False).encode()
             mime = "application/json; charset=utf-8"
@@ -88,7 +128,9 @@ class Handler(BaseHTTPRequestHandler):
         if getattr(self, "set_cookie", None):
             self.send_header("Set-Cookie", self.set_cookie)
         self.send_header("Content-Length", str(len(body)))
-        self.send_header("Cache-Control", "no-store")
+        self.send_header("Cache-Control", cache)
+        for name, value in headers:
+            self.send_header(name, value)
         self.send_header("Referrer-Policy", "no-referrer")
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Content-Security-Policy", CSP)
@@ -164,13 +206,30 @@ class Handler(BaseHTTPRequestHandler):
         if remote and h.get_all("Tailscale-User-Login") != [self.server.login]:
             return self._error(403, "需要已授权的 Tailscale 身份")
         page = "/" if LIBRARY.fullmatch(self.path) else self.path
+        # Cache only immutable generic reader assets, never the shell, PDF
+        # ranges, doc state or authenticated user data.
+        asset = re.fullmatch(r"/assets/([0-9a-f]{16})(/.*)", page)
+        static_cache = "no-store"
+        if asset:
+            if post or not page.startswith(_asset_prefix() + "/") or asset[2] == "/":
+                return self._error(404, "未找到")
+            page = asset[2]
+            static_cache = "private, max-age=31536000, immutable"
         if not post and page in STATIC:
-            name, mime = STATIC[page]
-            return self._send(200, (ROOT / name).read_bytes(), mime)
+            raw, compressed, mime = _static_payload(page)
+            encoded = _accepts_gzip(h) and len(compressed) < len(raw)
+            headers = [("Vary", "Accept-Encoding")]
+            if encoded:
+                headers.append(("Content-Encoding", "gzip"))
+            return self._send(200, compressed if encoded else raw, mime,
+                              cache=static_cache, headers=headers)
         if not post and re.fullmatch(r"/pdfjs/(?:cmaps|standard_fonts)/[a-zA-Z0-9_-]+\.(?:bcmap|ttf|pfb)", page):
             with zipfile.ZipFile(ROOT/"pdfjs/resources.zip") as resources:
                 data = resources.read(page.removeprefix("/pdfjs/"))
-            return self._send(200, data, "font/ttf" if page.endswith(".ttf") else "application/octet-stream")
+            return self._send(200, data, "font/ttf" if page.endswith(".ttf") else "application/octet-stream",
+                              cache=static_cache)
+        if asset:
+            return self._error(404, "未找到")
         if remote and not post and page in ("/install/style.css", "/install/copy.js"):
             if page.endswith(".css"):
                 return self._send(200, (ROOT/"install.css").read_bytes(), "text/css; charset=utf-8")
@@ -205,6 +264,21 @@ class Handler(BaseHTTPRequestHandler):
                 doc = store.get(m[1], int(m[2]) if m[2] else None)
                 doc["frame"] = frame(doc.pop("html"), doc.get("files", []), private=remote)
                 return self._send(200, doc)
+            if m := re.fullmatch(DOC + r"/pdf/([1-9][0-9]{0,8})/content", self.path):
+                ranges = h.get_all("Range", [])
+                if len(ranges) != 1 or "If-Range" in h:
+                    return self._error(400, "需要单个明确的 PDF 字节范围")
+                match = re.fullmatch(r"bytes=([0-9]{1,9})-([0-9]{1,9})", ranges[0])
+                if match is None:
+                    return self._error(400, "无效的 PDF 字节范围")
+                start, end = map(int, match.groups())
+                size, digest, data = store.pdf_range(m[1], int(m[2]), start, end)
+                headers = [("Accept-Ranges", "bytes"), ("ETag", '"' + digest + '"')]
+                if data is None:
+                    headers.append(("Content-Range", f"bytes */{size}"))
+                    return self._send(416, {"error": "PDF 字节范围超出限制"}, headers=headers)
+                headers.append(("Content-Range", f"bytes {start}-{start+len(data)-1}/{size}"))
+                return self._send(206, data, "application/octet-stream", headers=headers)
             if m := re.fullmatch(DOC + r"/pdf/([1-9][0-9]{0,8})/([0-9]{1,3})", self.path):
                 return self._send(200, store.pdf_part(m[1], int(m[2]), int(m[3])), "application/octet-stream")
             if m := re.fullmatch(DOC + r"/files/([1-9][0-9]{0,8})/([a-f0-9]{64})", self.path):

@@ -1,5 +1,6 @@
 'use strict';
 const {tr,translatedError} = ReviewLocale;
+const assetBase = new URL('.', document.currentScript.src);
 // HTTPS is authorized by the Tailscale gateway on every request.
 const direct = location.protocol === 'https:';
 let activation = direct ? null : new URLSearchParams(location.hash.slice(1)).get('token');
@@ -97,7 +98,9 @@ if (direct) {
   $('#connectionInfo').onclick = () => $('#connectionDialog').showModal();
   $('#closeConnection').onclick = () => $('#connectionDialog').close();
 }
-class LoginRequired extends Error {}
+class LoginRequired extends Error {
+  constructor() { super(); this.status=401; }
+}
 class GatewayError extends Error {
   constructor(status) {
     const reason = {
@@ -106,10 +109,12 @@ class GatewayError extends Error {
     };
     super(reason[status] || (status ? tr('serviceUnavailable') :
       tr('offline')));
+    this.status = status;
   }
 }
-async function api(path, data, {binary = false, code, signal} = {}) {
+async function api(path, data, {binary = false, code, signal, range} = {}) {
   const headers = {};
+  if (range) headers.Range = 'bytes=' + range.start + '-' + (range.end-1);
   if (direct && (path === 'session' || path === 'logout')) throw new Error(tr('privateSession'));
   if (path === 'session') headers.Authorization = 'Bearer ' + code;
   const init = {headers, referrerPolicy:'same-origin', cache:'no-store', credentials:direct ? 'omit' : 'same-origin', redirect:'error', signal};
@@ -124,8 +129,25 @@ async function api(path, data, {binary = false, code, signal} = {}) {
   let r;
   try {
     r = await fetch('/api/' + path, init);
-    if (r.ok) return binary ? await r.blob() : await r.json();
+    if (r.ok) {
+      if (range) {
+        // Never accept a full/encoded or mismatched representation as an
+        // original PDF byte range, even if a proxy rewrites a request.
+        const invalid = () => Object.assign(new Error(tr('pdfFailure')), {status:400});
+        const encoding = r.headers.get('Content-Encoding');
+        if (r.status!==206 || r.headers.get('Content-Range')!==
+            'bytes '+range.start+'-'+(range.end-1)+'/'+range.size ||
+            r.headers.get('ETag')!=='"'+range.digest+'"' ||
+            (encoding && encoding!=='identity')) throw invalid();
+        const body = await r.blob();
+        if (body.size!==range.end-range.start) throw invalid();
+        return body;
+      }
+      return binary ? await r.blob() : await r.json();
+    }
   } catch (err) {
+    if (signal?.aborted) throw signal.reason || err;
+    if (err.status) throw err;
     if (direct) throw new GatewayError();
     throw new Error(tr('noConnection'));
   }
@@ -765,10 +787,11 @@ async function load(id, version, code, selected = workspace) {
     if (doc.pdf) {
       frame.hidden = $('#fontBtn').hidden = true;
       $('#pdfView').hidden = false;
-      if (!same) {
-        const {reader} = await import('/pdf.js');
+      if (!same || !pdfReader || pdfReader.failed()) {
+        pdfReader?.close();
+        const {reader} = await import(new URL('pdf.js',assetBase));
         pdfReader = reader($('#pdfView'), doc, api, offerSelection,
-          () => uploadPdf(doc.workspace,doc), toast);
+          () => uploadPdf(doc.workspace,doc), toast, () => load(doc.id,doc.version));
       }
     }
     pickers();
@@ -1525,7 +1548,7 @@ function uploadPdf(space, previous) {
     button.disabled = true;
     try {
       button.textContent = tr('pdfCheck');
-      const {check} = await import('/pdf.js');
+      const {check} = await import(new URL('pdf.js',assetBase));
       await check(file);
       const {token,chunk} = await api('pdf/start',{size:file.size});
       for (let i=0; i*chunk<file.size; i++) {

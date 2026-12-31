@@ -216,6 +216,7 @@ function largePDF(file, mib) {
   const xref='xref\n0 7\n0000000000 65535 f \n'+offsets.slice(1).map(n=>String(n).padStart(10,'0')+' 00000 n \n').join('');
   fs.appendFileSync(file,end+xref+'trailer\n<< /Size 7 /Root 1 0 R >>\nstartxref\n'+(head.length+bytes+end.length)+'\n%%EOF\n');
 }
+let testingRangeRetry=false;
 async function rangeTest(page,dir) {
   const file=path.join(dir,'large.pdf'), mib=Number(process.env.PDF_TEST_MIB || 8);
   largePDF(file,mib);
@@ -225,20 +226,95 @@ async function rangeTest(page,dir) {
   const first=page.locator('.textLayer').getByText('First page');
   await first.waitFor({timeout:60000});
   const parts=[];
-  const record=request=>{
-    const match=request.url().match(/\/pdf\/1\/(\d+)$/);
-    if (match && request.method()==='GET') parts.push(+match[1]);
+  const pattern=/\/pdf\/1\/content$/;
+  let injected=false, active=0, peak=0;
+  const handler=async route=>{
+    const requested=route.request().headers()['range'];
+    const match=/^bytes=(\d+)-(\d+)$/.exec(requested);
+    assert(match,requested);
+    const start=+match[1],end=+match[2];
+    assert(end>=start && end-start+1<=128*1024);
+    parts.push(start);
+    active++;
+    peak=Math.max(peak,active);
+    try {
+      // Temporarily fail the first actual range, after making the loading
+      // indicator observable. The reader must retry, not destroy the PDF.
+      if (!injected) {
+        injected=true;
+        await new Promise(resolve=>setTimeout(resolve,300));
+        return await route.fulfill({status:503,json:{error:'test temporary unavailable'}});
+      }
+      return await route.continue();
+    } finally {active--;}
   };
-  page.on('request',record);
+  testingRangeRetry=true;
+  await page.route(pattern,handler);
   const start=Date.now();
   await page.reload();
+  await page.locator('.pdfLoading[role="status"]').first().waitFor();
   await first.waitFor();
   const elapsed=Date.now()-start;
   await page.click('#tocBtn');
   await page.getByText('此 PDF 没有书签').waitFor();
-  page.off('request',record);
-  console.log('PDF reload',mib,'MiB padding, first text in',elapsed,'ms, chunks',parts);
-  assert(parts.includes(0) && parts.includes(mib) && parts.length<=3);
+  await page.unroute(pattern,handler);
+  testingRangeRetry=false;
+  console.log('PDF reload',mib,'MiB padding, first text in',elapsed,'ms, ranges',parts);
+  assert(injected && parts.includes(0) && parts.includes(mib*1024**2) && parts.length<=5);
+  assert.equal(parts.filter(p=>p===parts[0]).length,2);
+  assert(peak<=3);
+  await page.waitForFunction(()=>document.querySelector('.pdfPage[data-page="1"]')?.getAttribute('aria-busy')!=='true');
+  // Unit-level timing checks use the actual exported retry primitive and
+  // short test deadlines rather than waiting 30 seconds for a real outage.
+  const retryCases=await page.evaluate(async()=>{
+    const script=document.querySelector('script[src$="/app.js"]');
+    const {readWithRetry}=await import(new URL('pdf.js',script.src));
+    const signal=new AbortController().signal;
+    let attempts=0, timedOut=false;
+    const success=await readWithRetry(s=>{
+      if (++attempts===2) return Promise.resolve('ok');
+      return new Promise((resolve,reject)=>s.addEventListener('abort',()=>{
+        timedOut=s.reason.name==='TimeoutError';
+        reject(s.reason);
+      },{once:true}));
+    },signal,15,[0]);
+    let denied=0;
+    try {
+      await readWithRetry(async()=>{denied++;throw Object.assign(new Error('denied'),{status:403});},signal,100,[0,0]);
+    } catch {}
+    const controller=new AbortController();
+    let cancelled=0, aborted=false;
+    const retrying=readWithRetry(async()=>{
+      cancelled++;
+      throw Object.assign(new Error('temporary'),{status:503});
+    },controller.signal,100,[1000]);
+    setTimeout(()=>controller.abort(),10);
+    try {await retrying;} catch(err){aborted=err.name==='AbortError';}
+    return {attempts,timedOut,success,denied,cancelled,aborted};
+  });
+  assert.deepEqual(retryCases,{attempts:2,timedOut:true,success:'ok',denied:1,cancelled:1,aborted:true});
+
+  // A persistent fault presents a retry control. It must remount even when
+  // the document ID and version are unchanged; no alternative reading mode.
+  let permanent=0;
+  const unavailable=async route=>{
+    permanent++;
+    await route.fulfill({status:503,json:{error:'test persistent unavailable'}});
+  };
+  testingRangeRetry=true;
+  await page.route(pattern,unavailable);
+  await page.reload();
+  const retryButton=page.locator('.pdfLoadError button');
+  await retryButton.waitFor({timeout:10000});
+  assert.equal(permanent,3);
+  await page.unroute(pattern,unavailable);
+  testingRangeRetry=false;
+  await page.click('#compose');
+  await page.fill('#body','未提交PDF批注');
+  await retryButton.click();
+  await first.waitFor();
+  assert.equal(await page.inputValue('#body'),'未提交PDF批注');
+  await page.fill('#body','');
   await page.click('#home');
 }
 
@@ -329,7 +405,7 @@ async function test() {
     page = await browser.newPage({locale:'en-US',viewport:{width:1360,height:860}});
     page.setDefaultTimeout(6000);
     page.on('pageerror', e=>errors.push(e.message));
-    page.on('console', m=>{ if(m.type()==='error' && !(m.text().includes('401') && m.location().url.endsWith('/api/docs'))) errors.push(m.text()); });
+    page.on('console', m=>{ if(m.type()==='error' && !(m.text().includes('401') && m.location().url.endsWith('/api/docs')) && !(testingRangeRetry && m.text().includes('503') && m.location().url.endsWith('/content'))) errors.push(m.text()); });
     await page.goto(url);
     assert(!page.url().includes('token='));
     const snap = async name => { if(process.env.SHOTS) await page.screenshot({path:path.join(process.env.SHOTS,name+'.png')}); };
@@ -676,6 +752,43 @@ async function test() {
     page.once('dialog',d=>d.accept());
     await page.click('article:has(.badge[data-tag=delete]) .deleteComment');
     await page.waitForFunction(()=>CSS.highlights.get('pdfStrike')?.size===0);
+    assert.equal(await page.locator('article').count(),1);
+    // Real PDF revision: stored old selection anchors remain isolated.
+    const revision=await browser.newPage();
+    await revision.setContent('<h1>Revision two</h1><p>New text</p>');
+    const revised=await revision.pdf({tagged:true});
+    await revision.close();
+    page.once('dialog',d=>d.accept());
+    const second=page.waitForEvent('filechooser');
+    await page.click('#pdfUpdate');
+    await (await second).setFiles({name:'论文新版.pdf',mimeType:'application/pdf',buffer:revised});
+    await page.locator('.pdfPage .textLayer').getByText('Revision two').waitFor();
+    assert.equal(await page.inputValue('#version'),'2');
+    assert.equal(await page.locator('article').count(),0);
+    await page.selectOption('#version','1');
+    await pdfPage(1).getByText('Repeat').waitFor();
+    assert.equal(await page.locator('article').count(),1);
+
+    // Cancel an in-flight second-version range when the user switches back.
+    let started=0;
+    const version2=/\/pdf\/2\/content$/;
+    const delayed=async route=>{
+      started++;
+      await new Promise(resolve=>setTimeout(resolve,600));
+      try {await route.continue();} catch {} // canceled by version switch
+    };
+    await page.route(version2,delayed);
+    const inFlight=page.waitForRequest(version2);
+    await page.selectOption('#version','2');
+    await inFlight;
+    await page.locator('.pdfLoading[role="status"]').first().waitFor();
+    await page.selectOption('#version','1');
+    await pdfPage(1).getByText('Repeat').waitFor();
+    await page.waitForTimeout(700);
+    await page.unroute(version2,delayed);
+    assert(started>=1);
+    assert.equal(await page.inputValue('#version'),'1');
+    assert.equal(await page.locator('.pdfPage .textLayer').getByText('Revision two').count(),0);
     assert.equal(await page.locator('article').count(),1);
     await page.click('#home');
     await page.click('#logout');
